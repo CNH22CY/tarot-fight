@@ -1,0 +1,17 @@
+.git
+.gitignore
+bin/
+data/
+node_modules/
+*.cmd
+*.log
+*.tmp
+.env
+.env.*
+.zt2.mjs
+verify.mjs
+ui-test.mjs
+tunnel.mjs
+sync-engine.mjs
+sync-arcana.mjs
+README.md

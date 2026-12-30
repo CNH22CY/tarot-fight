@@ -1,0 +1,17 @@
+# 本地运行数据、日志与存档
+data/
+*.log
+*.tmp
+
+# Windows Cloudflare Tunnel 二进制（约 55 MB，云端不需要）
+bin/
+
+# 依赖与环境配置
+node_modules/
+.env
+.env.*
+
+# 临时调试脚本与系统文件
+.zt2.mjs
+.DS_Store
+Thumbs.db

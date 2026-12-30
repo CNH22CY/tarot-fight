@@ -1,0 +1,16 @@
+{
+  "name": "tarot-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "塔罗对战 · 网页联机版（复用 qqbot-tarot 规则引擎，零依赖）",
+  "scripts": {
+    "start": "node server/server.js",
+    "verify": "node verify.mjs",
+    "sync": "node sync-engine.mjs",
+    "sync:arcana": "node sync-arcana.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
