@@ -1,5 +1,6 @@
 # 塔罗对战 · 网页联机版
 
+原本是应用于qqbot的塔罗对战小游戏。
 把 `qqbot-tarot` 里那套塔罗对战搬到浏览器上：**2~4 人、开房间、发链接就能玩**。
 
 规则引擎和 QQ 版**是同一份文件** —— `server/engine/tarot.js` 就是 `qqbot-tarot/tarot.js` 原样复制过来的，网页版只在它外面套了一层「假 QQ 上下文 + 网页状态 + SSE 实时同步」。所以数值、平衡、22 张大牌的判定和群里玩起来完全一致；改动永远在 `qqbot-tarot` 里做，跑 `node sync-engine.mjs` 同步过来。
