@@ -1913,6 +1913,22 @@ body.log-open::before {
     white-space: nowrap;
 }
 .pve-stage.boss { border-color: rgba(239, 95, 107, .5); color: #ffb3b9; }
+.map-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.map-opt {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+    padding: 9px 11px; border-radius: 12px;
+    border: 1px solid var(--line); background: rgba(255, 255, 255, .025);
+    color: var(--text); font: inherit; text-align: left; cursor: pointer;
+    transition: border-color .15s, background .15s, transform .12s;
+}
+.map-opt:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+.map-opt.on {
+    border-color: var(--gold);
+    background: rgba(227, 195, 122, .12);
+    box-shadow: 0 0 0 1px rgba(227, 195, 122, .25) inset;
+}
+.map-opt-name { font-family: var(--serif); font-size: .92rem; color: var(--gold-2); font-weight: 600; }
+.map-opt-sub { font-size: .72rem; color: var(--dim); line-height: 1.35; }
 .pve-start { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
 .pve-solo-line { display: flex; gap: 8px; align-items: center; }
 .pve-bots {
@@ -1941,6 +1957,10 @@ body.log-open::before {
 .intent-item + .intent-item { padding-left: 10px; border-left: 1px dashed rgba(239, 95, 107, .3); }
 .intent-item b { color: var(--gold-2); }
 .intent-item .intent-move { color: #ffc2c7; font-weight: 600; }
+.intent-item.charging .intent-move { color: #ffe08a; }
+.intent-item.charging i { color: #ffd4a3; }
+.intent-item.broken .intent-move { color: var(--heal); }
+.intent-item.broken i { color: #a8ebcb; }
 .intent-item i { color: var(--muted); font-style: normal; font-size: .78rem; }
 .intent-extra {
     font-style: normal; font-size: .68rem; padding: 1px 6px; border-radius: 999px;

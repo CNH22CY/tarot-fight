@@ -12,7 +12,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, '..', 'qqbot-tarot');
 const dst = path.join(here, 'server', 'engine');
 
-const files = ['tarot.js', 'tarot-data.js'];
+const files = [
+    'tarot.js', 'tarot-data.js', 'tarot-hooks.js',
+    'tarot-pve.js', 'tarot-render.js', 'tarot-media.js',
+];
 let changed = 0;
 
 for (const f of files) {

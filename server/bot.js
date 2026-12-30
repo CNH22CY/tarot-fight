@@ -178,6 +178,9 @@ async function decide(code, st, level, token) {
     }
     if (st.phase === 'minor') {
         if (st.currentSeat !== mySeat) return null;
+        // 多怪战先切到最优集火目标（破盾蓄力 Boss / 辅助怪 / 裂隙发条 / 避开反震）
+        const focusPos = preferredFoeTarget(st);
+        if (focusPos != null) return ['target', String(focusPos)];
         if (level === 'hard') return hardPick(code, st, me, token);
         const sk = botSkill(st, me);
         if (sk) return sk;
@@ -189,12 +192,33 @@ async function decide(code, st, level, token) {
 
 /* ---------- PvE 专用选择 ---------- */
 
-/** 觉醒投票：按团队收益的固定偏好挑一张 */
-const AWAKEN_PREF = [6, 3, 8, 0, 10];   // 恋人 > 皇后 > 力量 > 愚者 > 命运之轮
+/** 觉醒投票：按团队收益的固定偏好挑一张（覆盖 14 张可觉醒牌） */
+const AWAKEN_PREF = [19, 6, 3, 2, 8, 4, 13, 1, 20, 11, 17, 0, 21, 10];
 function pickAwaken(st) {
     const ids = (st.awaken?.options ?? []).map((o) => o.id);
     for (const id of AWAKEN_PREF) if (ids.includes(id)) return id;
     return ids[0] ?? 0;
+}
+
+/** PvE 多怪时的智能集火目标：蓄力有盾 Boss > 裂隙发条/调音师 > 避开齿轮反震 > 低血目标 */
+function preferredFoeTarget(st) {
+    if (st.mode !== 'pve') return null;
+    const alive = (st.foes ?? []).filter((f) => f.alive);
+    if (alive.length <= 1) return null;
+    const scoreFoe = (f) => {
+        let s = 0;
+        const hasCharge = (f.statuses ?? []).some((x) => x.key === 'clockCharge');
+        if (hasCharge && (f.shield ?? 0) > 0) s += 100;
+        if (f.id === 'riftgear' || f.id === 'tuner') s += 50;
+        if ((f.statuses ?? []).some((x) => x.key === 'thorns')) s -= 30;
+        s -= (f.hp ?? 0) * 0.2;
+        return s;
+    };
+    const best = alive.slice().sort((a, b) => scoreFoe(b) - scoreFoe(a))[0];
+    if (!best) return null;
+    const curTarget = alive.find((f) => f.i === st.pve?.target) ?? alive[0];
+    if (!curTarget || best.i === curTarget.i) return null;
+    return alive.findIndex((f) => f.i === best.i) + 1;
 }
 
 /** 圣杯 / 权杖给谁：优先给血量比例最低的队友（救急）；太阳净化挑状态最多的 */
@@ -554,8 +578,43 @@ function evalOp(op, st, me, foe) {
         case 'forceFool': return 2.5;
         case 'handDiff': return 1.5;
         case 'powerStrike': return (me.statuses ?? []).some((s) => s.key === 'strength') ? 5.5 : 0;
-        case 'coinShield': return (me.hand?.coin ?? 0) * (op.per ?? 3) * 1.1;
+        case 'coinShield': return (me.hand?.coin ?? 0) * (op.per ?? 3) * (op.target === 'allies' ? 1.8 : 1.1);
         case 'skipPhase': return 1.5;
+        case 'anyMinor': return 3.5;
+        case 'emptyHandDamage': return Math.max(0, 16 - myHand) * ((op.per ?? 3) / (op.perSlots ?? 2));
+        case 'loversNext': return Math.min(op.cap || 35, (foe?.maxHp ?? 60) * (op.ratio ?? 0.1)) * 0.9;
+        case 'gambleSides': return (op.foeN ?? 8) * 1.4;
+        case 'corruptOne': return (op.feelCount ?? 1) * 5.5;
+        case 'convertAlliesHope': return (op.n ?? 2) * Math.max(1, (st?.players?.length ?? 1) - 1) * 2.2;
+        case 'purgeBurst': {
+            const foes = (st?.foes ?? []).filter((f) => f.alive);
+            let sum = 0;
+            for (const f of foes) {
+                const buffs = (f.statuses ?? []).filter((s) => s.kind === 'buff').length;
+                sum += (op.base ?? 5) + buffs * ((op.per ?? 3) + 2.5);
+            }
+            return sum;
+        }
+        case 'judgeDebuffs': {
+            const foes = (st?.foes ?? []).filter((f) => f.alive);
+            let sum = 0;
+            for (const f of foes) {
+                const debuffs = (f.statuses ?? []).filter((s) => s.kind === 'debuff').length;
+                let d = (op.base ?? 0) + debuffs * (op.per ?? 6);
+                if (op.cap > 0) d = Math.min(op.cap, d);
+                sum += d;
+            }
+            return sum;
+        }
+        case 'handPlayBonus': return Math.floor(myHand / (op.per ?? 5)) * 2.6;
+        case 'forceAwakenOrFool': return 5.5;
+        case 'convertSwordsAll': return 6;
+        case 'justiceFirst': return 5;
+        case 'randomPlayAll': return (op.n ?? 4) * 2.6;
+        case 'discardChoose': return op.atkPer ? myHand * 1.4 : myHand * 1.3;
+        case 'awakenWheel': return 8;
+        case 'choosePurge': return op.side === 'enemy' ? ((foe?.statuses ?? []).filter((s) => s.kind === 'buff').length * 3 + (op.dmg ?? 3)) : 4;
+        case 'teamPeek': return 2.5;
         default: return 0;
     }
 }
@@ -577,7 +636,7 @@ function primaryFoe(st) {
     if (st.mode === 'pve' && st.foes?.length) {
         const alive = st.foes.filter((f) => f.alive);
         if (!alive.length) return null;
-        return alive[Math.min(st.pve?.target ?? 0, alive.length - 1)];
+        return alive.find((f) => f.i === st.pve?.target) ?? alive[0];
     }
     return nextAlive(st, st.you.seat);
 }

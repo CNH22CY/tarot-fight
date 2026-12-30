@@ -271,6 +271,9 @@ export function meta() {
             id: m.id, name: m.name, subtitle: m.subtitle, desc: m.desc,
             stages: m.stages.map((s) => ({
                 id: s.id, name: s.name, kind: s.kind, boss: !!s.boss, title: s.title, desc: s.desc,
+                foes: (Array.isArray(s.foes) && s.foes.length ? s.foes : [s]).map((f) => ({
+                    id: f.id, name: f.name, kind: f.kind, boss: !!f.boss,
+                })),
                 moves: (s.moves ?? []).map((mv) => mv.name),
             })),
         })),
@@ -517,6 +520,7 @@ function serialize(code, room, viewerToken) {
             as: room.pick.as ?? null,
             asName: room.pick.as ? CARDS[room.pick.as]?.name ?? '' : null,
             count: room.pick.count ?? 1,
+            feelCount: room.pick.feelCount ?? 1,
             options,
             selected: isMine && (kind === 'discard' || kind === 'convert')
                 ? { ...(room.pick.sel ?? {}) } : null,

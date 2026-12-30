@@ -24,6 +24,7 @@ const S = {
     name: '',
     botLevel: 'normal',
     homeMode: 'pvp',
+    pveMap: 'harbor',
     pveBots: 2,
     state: null,
     log: [],
@@ -376,14 +377,18 @@ function homeHTML() {
     const p = S.pendingCode;
     const joinable = S.pendingState && S.pendingState.phase !== 'waiting';
     const isPve = S.homeMode === 'pve';
-    const stages = META.maps?.[0]?.stages ?? [];
+    const maps = META.maps ?? [];
+    const curMap = maps.find((m) => m.id === S.pveMap) ?? maps[0] ?? { id: 'harbor', name: '港口', desc: '', stages: [] };
+    S.pveMap = curMap.id;
+    const stages = curMap.stages ?? [];
+    const mapIcon = (id) => (id === 'clocktower' ? '🕰️' : '🌊');
     return `
 <div class="home">
   <div class="home-inner">
     <div class="hero">
       <div class="sigil">🃏</div>
       <h1>塔罗对战</h1>
-      <p>22 张大阿卡纳 · 15 位角色 · 免注册即开即玩</p>
+      <p>22 张大阿卡纳 · 15 位角色 · 双地图 PvE 合作 · 免注册即开即玩</p>
       ${META.tunnel ? `
       <div class="tunnel-line">
         <span class="dim">公网地址</span>
@@ -404,7 +409,7 @@ function homeHTML() {
           <h2>创建房间</h2>
           <div class="mode-tabs" role="tablist" aria-label="游戏模式">
             <button class="mode-tab ${!isPve ? 'on' : ''}" data-act="home-mode" data-mode="pvp" role="tab" aria-selected="${!isPve}">🃏 PvP 混战</button>
-            <button class="mode-tab ${isPve ? 'on' : ''}" data-act="home-mode" data-mode="pve" role="tab" aria-selected="${isPve}">🗺️ PvE 港口</button>
+            <button class="mode-tab ${isPve ? 'on' : ''}" data-act="home-mode" data-mode="pve" role="tab" aria-selected="${isPve}">🗺️ PvE 冒险</button>
           </div>
         </div>
 
@@ -413,11 +418,19 @@ function homeHTML() {
           <button class="btn primary big wide" data-act="create">🃏 创建 PvP 房间</button>
           <button class="btn ghost wide" data-act="solo">🤖 单机练习（1v1 打人机）</button>
         ` : `
-          <p>1~4 人合作闯「港口」：小怪 ×2 → 投票觉醒 → Boss。</p>
+          <div class="map-pick" role="radiogroup" aria-label="选择地图">
+            ${maps.map((m) => `
+              <button type="button" class="map-opt ${m.id === curMap.id ? 'on' : ''}" data-act="home-map" data-map="${esc(m.id)}">
+                <span class="map-opt-name">${mapIcon(m.id)} ${esc(m.name)}</span>
+                <span class="map-opt-sub">${esc(m.subtitle || '')}</span>
+              </button>
+            `).join('')}
+          </div>
+          <p>${esc(curMap.desc || `1~4 人合作闯「${curMap.name}」：小怪 ×2 → 投票觉醒 → Boss。`)}</p>
           <div class="pve-stages">
             ${stages.map((sg, i) => `<span class="pve-stage ${sg.boss ? 'boss' : ''}">${i + 1}. ${esc(sg.name)}</span>`).join('')}
           </div>
-          <button class="btn primary big wide" data-act="pve-create">🌊 创建 PvE 房间（港口）</button>
+          <button class="btn primary big wide" data-act="pve-create">${mapIcon(curMap.id)} 创建 PvE 房间（${esc(curMap.name)}）</button>
           <div class="pve-solo-line">
             <button class="btn ghost" style="flex:1" data-act="pve-solo">🤖 单人 + 人机开打</button>
             <select id="pve-bots" class="pve-bots" title="人机数量">
@@ -928,11 +941,11 @@ function intentHTML(st) {
 <div class="intent-row">
   <span class="intent-title">👁 敌人意图</span>
   ${foes.map((f) => `
-    <span class="intent-item ${f.isBoss ? 'boss' : ''}">
+    <span class="${['intent-item', f.isBoss ? 'boss' : '', f.intent.charging ? 'charging' : '', f.intent.broken ? 'broken' : ''].filter(Boolean).join(' ')}">
       <b>${esc(f.name)}</b>
       <span class="intent-move">${esc(f.intent.stunned ? '晕眩 · 跳过下回合' : (f.intent.name ?? '—'))}</span>
       ${!f.intent.stunned && f.intent.desc ? `<i>${esc(f.intent.desc)}</i>` : ''}
-      ${f.intent.extra ? '<em class="intent-extra">追加行动</em>' : ''}
+      ${f.intent.extra ? '<em class="intent-extra">⚡ 追加行动</em>' : ''}
     </span>`).join('')}
 </div>`;
 }
@@ -1293,7 +1306,8 @@ function discardHTML(st) {
     const selCount = entries.reduce((sum, [id, n]) => sum + Math.min(n, sel[id] ?? 0), 0);
     const capLimit = maxPick != null ? Math.min(maxPick, totalAvail) : totalAvail;
 
-    const effect = corrupt ? '点一张手牌，把它变成「绝望」，并获得 1 张「感受绝望」'
+    const feelCount = pick.feelCount ?? 1;
+    const effect = corrupt ? `点一张手牌，把它变成「绝望」，并获得 ${feelCount} 张「感受绝望」`
         : convert ? `选择至多 ${maxPick} 张手牌转化为「${toName}」（可留着不想转的牌）`
             : cfg.atkPer ? `每丢 1 张，本回合攻击力 +${cfg.atkPer}`
                 : `每丢 1 张获得 ${cfg.shieldPer ?? 0} 点格挡${cfg.emptySlotDmg ? `；最后每个手牌空位造成 ${cfg.emptySlotDmg} 点奇迹伤害` : ''}`;
@@ -2154,7 +2168,7 @@ function inspectFoeModal(m) {
     const focused = st.pve?.target === f.i;
     return `
 <h2>${f.isBoss ? '👑 ' : '👹 '}${esc(f.name)}</h2>${closeBtn}
-<p class="sub">${esc(f.title || (f.isBoss ? '港口 Boss' : '敌方单位'))}${f.alive ? '' : ' · 已被击败'}</p>
+<p class="sub">${esc(f.title || (f.isBoss ? '地图 Boss' : '敌方单位'))}${f.alive ? '' : ' · 已被击败'}</p>
 <div class="inspect-stats">
   <div class="is-box"><span class="dim">生命</span><b>${f.hp}/${f.maxHp}</b></div>
   <div class="is-box"><span class="dim">格挡</span><b>🛡 ${f.shield}</b></div>
@@ -2353,15 +2367,17 @@ async function doSolo() {
     });
 }
 
-/** PvE：建一个「港口」合作房间 */
+/** PvE：建一个合作房间（使用选中的地图） */
 async function doPveCreate() {
     await withBusy(async () => {
         const name = ($('#nick')?.value ?? S.name).trim() || '无名占卜者';
         S.name = name;
-        const r = await postJSON('/api/create', { name, mode: 'pve', map: 'harbor' });
+        const mapId = S.pveMap || 'harbor';
+        const mapName = (META.maps ?? []).find((m) => m.id === mapId)?.name ?? '港口';
+        const r = await postJSON('/api/create', { name, mode: 'pve', map: mapId });
         if (r.error) return toast(r.error, true);
         await attach(r.code, r.token, r.state, null);
-        toast(`PvE 房间 ${r.code} 已创建 · 港口（1~4 人，可以加人机）`);
+        toast(`PvE 房间 ${r.code} 已创建 · ${mapName}（1~4 人，可以加人机）`);
     });
 }
 
@@ -2372,10 +2388,12 @@ async function doPveSolo() {
         S.name = name;
         const bots = Number($('#pve-bots')?.value || S.pveBots || 2);
         S.pveBots = bots;
-        const r = await postJSON('/api/solo', { name, mode: 'pve', map: 'harbor', difficulty: S.botLevel, bots });
+        const mapId = S.pveMap || 'harbor';
+        const mapName = (META.maps ?? []).find((m) => m.id === mapId)?.name ?? '港口';
+        const r = await postJSON('/api/solo', { name, mode: 'pve', map: mapId, difficulty: S.botLevel, bots });
         if (r.error) return toast(r.error, true);
         await attach(r.code, r.token, r.state, r.log);
-        toast(`港口 · 你和 ${bots} 个人机（${LEVEL_LABEL[S.botLevel]}）出发了`);
+        toast(`${mapName} · 你和 ${bots} 个人机（${LEVEL_LABEL[S.botLevel]}）出发了`);
     });
 }
 
@@ -2472,6 +2490,17 @@ document.addEventListener('click', async (ev) => {
             const codeInput = $('#code');
             if (codeInput && codeInput.value) S.pendingCode = normCode(codeInput.value);
             S.homeMode = el.dataset.mode === 'pve' ? 'pve' : 'pvp';
+            $('#app').innerHTML = homeHTML();
+            return;
+        }
+        case 'home-map': {
+            const nick = $('#nick');
+            if (nick) S.name = nick.value;
+            const codeInput = $('#code');
+            if (codeInput && codeInput.value) S.pendingCode = normCode(codeInput.value);
+            const botsSel = $('#pve-bots');
+            if (botsSel && botsSel.value) S.pveBots = Number(botsSel.value) || S.pveBots;
+            S.pveMap = el.dataset.map || 'harbor';
             $('#app').innerHTML = homeHTML();
             return;
         }

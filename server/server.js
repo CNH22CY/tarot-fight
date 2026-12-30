@@ -295,8 +295,11 @@ async function apiCreate(req, res) {
     if (!room) return json(res, 500, { error: '建房失败' });
     reg.bump(code);
     touchRoom(code);
+    const mapName = room.mode === 'pve'
+        ? (meta().maps.find((m) => m.id === room.pve?.mapId)?.name ?? '港口')
+        : '';
     broadcastLog(code, reg.pushLog(code, [
-        room.mode === 'pve' ? `🗺️ ${name} 创建了 PvE 房间「港口」（房间码 ${code}）` : `🃏 ${name} 创建了房间（房间码 ${code}）`,
+        room.mode === 'pve' ? `🗺️ ${name} 创建了 PvE 房间「${mapName}」（房间码 ${code}）` : `🃏 ${name} 创建了房间（房间码 ${code}）`,
     ]));
     log(`建房 ${code} · ${name} · ${room.players.length} 人${room.mode === 'pve' ? ' · PvE' : ''}`);
     json(res, 200, { code, token, name, rev: reg.revOf(code), state: await buildState(code, token) });

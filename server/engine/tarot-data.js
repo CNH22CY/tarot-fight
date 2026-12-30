@@ -145,6 +145,24 @@ export const STATUS = {
     },
     swordUp: { name: '✨觉醒·宝剑强化', kind: 'buff', stack: 'stack', awaken: true, text: '本场战斗宝剑数值 +层数（皇帝·觉醒，不可被涤罪潮清除）' },
     strAwaken: { name: '✨觉醒·力量', kind: 'buff', stack: 'stack', awaken: true, text: '造成任意伤害 +层数（力量·觉醒，不可被涤罪潮清除）' },
+
+    /* —— 失时钟楼（PvE 地图 2） —— */
+    clockAccel: {
+        name: '⏱ 发条加速', kind: 'buff', stack: 'stack',
+        text: '造成的所有伤害 +2×层数；怪物行动时若达到 3 层，清空层数并触发「超频加速」额外行动一次（可被驱散）',
+    },
+    timeSlow: {
+        name: '❄️ 时滞', kind: 'debuff', stack: 'duration',
+        text: '本回合出牌上限 -1（最低 1）且回合开始抽牌数 -1（司时巨钟）',
+    },
+    thorns: {
+        name: '⚙️ 齿轮反震', kind: 'buff', stack: 'duration',
+        text: '受到物理攻击时，向攻击者反弹 4 点奇迹伤害（长针游刃）',
+    },
+    clockCharge: {
+        name: '⚠️ 零点蓄力', kind: 'buff', stack: 'flag', permanent: true,
+        text: '正在蓄力「午夜钟鸣」：在敌人行动前击破其全部格挡即可打断并令其陷入 1 回合脆弱',
+    },
 };
 
 /**
@@ -153,7 +171,8 @@ export const STATUS = {
  * 直接从 STATUS 派生，以后加状态会自动进池子。
  */
 export const POTION_EXCLUDE = ['noDraw', 'noShieldHeal', 'ascetic', 'stall', 'flight',
-    'stun', 'taunt', 'coinUp', 'anyMinor', 'loversNext', 'deepSin', 'swordUp', 'strAwaken'];
+    'stun', 'taunt', 'coinUp', 'anyMinor', 'loversNext', 'deepSin', 'swordUp', 'strAwaken',
+    'clockAccel', 'timeSlow', 'thorns', 'clockCharge'];
 export const POTION_POOL = Object.keys(STATUS).filter((k) => !POTION_EXCLUDE.includes(k));
 /** PvE 专属状态（PvP 喝化合物时不抽出） */
 export const PVE_ONLY_STATUS = new Set(['vuln', 'delusionAtk']);
@@ -386,8 +405,10 @@ export const PVE_MAJOR = {
     },
 };
 
-/** 可觉醒的塔罗牌（打完小怪后团队投票选一张） */
-export const AWAKENABLE = [0, 3, 4, 6, 8, 10, 11];
+/** 可觉醒的塔罗牌（14 张；每次打完小怪从尚未觉醒的牌中随机抽 4 张投票） */
+export const AWAKENABLE = [0, 1, 2, 3, 4, 6, 8, 10, 11, 13, 17, 19, 20, 21];
+/** 每次觉醒投票展示的随机候选张数 */
+export const AWAKEN_CHOICE_COUNT = 4;
 
 /** 觉醒后的效果（正/逆位都替换） */
 export const MAJOR_AWAKEN = {
@@ -396,6 +417,31 @@ export const MAJOR_AWAKEN = {
         up: [{ t: 'randomPlayAll', n: 4 }, { t: 'draw', n: 4, target: 'allies' }],
         revText: '选择任意张手牌丢弃，每丢弃 1 张使自己本回合攻击力 +3',
         rev: [{ t: 'discardChoose', atkPer: 3 }],
+    },
+    1: {
+        upText: '所有玩家获得宝剑、圣杯、星币、权杖各 1 张；自身本回合出牌数 +1',
+        up: [
+            { t: 'gain', card: 'sword', n: 1, target: 'allies' },
+            { t: 'gain', card: 'cup', n: 1, target: 'allies' },
+            { t: 'gain', card: 'coin', n: 1, target: 'allies' },
+            { t: 'gain', card: 'wand', n: 1, target: 'allies' },
+            { t: 'playBonus', n: 1 },
+        ],
+        revText: '所有玩家获得 1 回合「万象」（小牌可当任意小牌使用）；自身本回合出牌数 +2，且本回合所有手牌数值 +1',
+        rev: [
+            { t: 'status', s: 'anyMinor', target: 'allies', turns: 1 },
+            { t: 'playBonus', n: 2 },
+            { t: 'handBuff', n: 1 },
+        ],
+    },
+    2: {
+        upText: '所有玩家获得 2 张随机「直觉之」小牌（使用不消耗出牌数）',
+        up: [{ t: 'gainIntuition', n: 2, target: 'allies' }],
+        revText: '所有敌人获得 3 回合「脆弱」（受伤 +25%）与 2 回合「虚弱」（物理伤 -25%）',
+        rev: [
+            { t: 'status', s: 'vuln', target: 'all', turns: 3 },
+            { t: 'status', s: 'weak', target: 'all', turns: 2 },
+        ],
     },
     3: {
         upText: '所有玩家获得 3 张星币；所有玩家本场战斗星币伤害 +2',
@@ -449,6 +495,63 @@ export const MAJOR_AWAKEN = {
             { t: 'removeShield', target: 'all' },
             { t: 'status', s: 'deepSin', target: 'all' },
         ],
+    },
+    13: {
+        upText: '所有敌人获得 4 回合「虚弱」与 3 回合「流血」；所有玩家获得 6 点格挡',
+        up: [
+            { t: 'status', s: 'weak', target: 'all', turns: 4 },
+            { t: 'status', s: 'bleed', target: 'all', turns: 3 },
+            { t: 'shield', n: 6, target: 'allies' },
+        ],
+        revText: '所有玩家获得 1 回合「终结」（伤害无视防御与格挡）；自身本回合出牌数 +1',
+        rev: [
+            { t: 'status', s: 'trueDmg', target: 'allies', turns: 1 },
+            { t: 'playBonus', n: 1 },
+        ],
+    },
+    17: {
+        upText: '自身选择至多 5 张手牌转化为「希望」；其余队友各将随机 2 张普通/废牌转化为「希望」',
+        up: [
+            { t: 'convertChoose', to: 'hope', max: 5 },
+            { t: 'convertAlliesHope', n: 2 },
+        ],
+        revText: '选择 1 张手牌转化为「绝望」，获得 2 张「感受绝望」，并回复 5 点生命',
+        rev: [
+            { t: 'heal', n: 5, target: 'self' },
+            { t: 'corruptOne', feelCount: 2 },
+        ],
+    },
+    19: {
+        upText: '所有玩家清除全部负面效果，回复 4 点生命，并获得 1 层「庇护」',
+        up: [
+            { t: 'purge', target: 'allies', kind: 'debuff' },
+            { t: 'heal', n: 4, target: 'allies' },
+            { t: 'status', s: 'debuffShield', target: 'allies', stacks: 1 },
+        ],
+        revText: '清除所有敌人的全部增益效果，并对每名敌人造成 5 + 其被清除增益数 × 3 点奇迹伤害',
+        rev: [{ t: 'purgeBurst', target: 'all', kind: 'buff', base: 5, per: 3 }],
+    },
+    20: {
+        upText: '抽 2 张小牌；对所有敌人造成 4 + 其负面状态数 × 6 点奇迹伤害（基础上限 34 点）',
+        up: [
+            { t: 'draw', n: 2 },
+            { t: 'judgeDebuffs', base: 4, per: 6, cap: 34 },
+        ],
+        revText: '对所有敌人造成自身已损生命 30%（最低 6、上限 30）的奇迹伤害；消耗自身全部星币，每张使全队获得 3 点格挡',
+        rev: [
+            { t: 'loseHpDamage', ratio: 0.3, target: 'all', min: 6, cap: 30 },
+            { t: 'coinShield', per: 3, target: 'allies' },
+        ],
+    },
+    21: {
+        upText: '所有玩家获得 3 张随机小牌；自身手牌每满 5 张本回合出牌数 +1；满 16 张时免费打出所有可打出的牌',
+        up: [
+            { t: 'gainRandom', n: 3, target: 'allies' },
+            { t: 'handPlayBonus', per: 5 },
+            { t: 'playAll' },
+        ],
+        revText: '丢弃全部手牌，重抽等量 +2 张小牌；你的下一张大牌变为随机一张已觉醒的塔罗牌（若无则为愚者）',
+        rev: [{ t: 'forceAwakenOrFool', extraDraw: 2 }],
     },
 };
 
@@ -540,7 +643,7 @@ export function formatFoeMoveDesc(foe, move) {
     if (shieldOp) {
         const scaled = foeScaledSupport(foe, shieldOp.n);
         if (scaled !== shieldOp.n) {
-            desc = desc.replace(new RegExp(`获得 ${shieldOp.n} 点格挡`), `获得 ${scaled} 点格挡`);
+            desc = desc.replace(new RegExp(`(获得|与) ${shieldOp.n} 点格挡`), `$1 ${scaled} 点格挡`);
         }
     }
     return desc;
@@ -694,17 +797,237 @@ export const PVE_MONSTERS = {
             },
         ],
     },
+
+    /* ===== 失时钟楼（地图 2） ===== */
+    bellguard: {
+        id: 'bellguard', kind: 'minion', name: '青铜钟卫', title: '守门的重甲发条',
+        desc: '沉默地挡在表盘之前，举盾为同伴抵御一切冲锋。',
+        hp: 42, atk: 4, def: 2,
+        rotation: [0, 1, 2],
+        moves: [
+            {
+                name: '铜钟架势', desc: '使所有敌人获得 6 点格挡，并对血量最少的玩家造成 5 点物理伤害',
+                ops: [
+                    { t: 'shield', n: 6, target: 'allies' },
+                    { t: 'damage', n: 5, kind: 'physical', target: 'lowestHp' },
+                ],
+            },
+            {
+                name: '钝锤敲击', desc: '对防御最低的玩家造成 8 点物理伤害',
+                ops: [{ t: 'damage', n: 8, kind: 'physical', target: 'lowestDef' }],
+            },
+            {
+                name: '共振护幕', desc: '自身获得 8 点格挡与 1 层「力量」',
+                ops: [
+                    { t: 'shield', n: 8, target: 'self' },
+                    { t: 'status', s: 'strength', target: 'self', stacks: 1 },
+                ],
+            },
+        ],
+    },
+    tuner: {
+        id: 'tuner', kind: 'minion', name: '发条调音师', title: '校对齿轮的幕后人',
+        desc: '脆弱但危险：放任它继续拧紧发条，前排的铁皮会越打越硬。',
+        hp: 30, atk: 3, def: 0,
+        rotation: [0, 1, 2],
+        moves: [
+            {
+                name: '上紧发条', desc: '所有敌人获得 1 层「力量」与 4 点格挡',
+                ops: [
+                    { t: 'status', s: 'strength', target: 'allies', stacks: 1 },
+                    { t: 'shield', n: 4, target: 'allies' },
+                ],
+            },
+            {
+                name: '校准修复', desc: '为血量比例最低的敌人回复 10 点生命，并对随机一名玩家造成 4 点奇迹伤害',
+                ops: [
+                    { t: 'heal', n: 10, target: 'allyLowestHp' },
+                    { t: 'damage', n: 4, kind: 'miracle', target: 'random' },
+                ],
+            },
+            {
+                name: '刺耳音叉', desc: '对所有玩家造成 4 点奇迹伤害并施加 1 回合「脆弱」',
+                ops: [
+                    { t: 'damage', n: 4, kind: 'miracle', target: 'all' },
+                    { t: 'status', s: 'vuln', target: 'all', turns: 1 },
+                ],
+            },
+        ],
+    },
+    shorthand: {
+        id: 'shorthand', kind: 'minion', name: '短针重锤', title: '迟缓却致命的时针',
+        desc: '每一次抬锤都在蓄力，躲不开或控不住就会被砸进钟面。',
+        hp: 44, atk: 5, def: 1,
+        rotation: [0, 1, 2],
+        moves: [
+            {
+                name: '齿轮蓄力', desc: '自身获得 8 点格挡与 1 层「力量」，准备下回合重击',
+                ops: [
+                    { t: 'shield', n: 8, target: 'self' },
+                    { t: 'status', s: 'strength', target: 'self', stacks: 1 },
+                ],
+            },
+            {
+                name: '整点重砸', desc: '对血量最少的玩家造成 13 点物理伤害',
+                ops: [{ t: 'damage', n: 13, kind: 'physical', target: 'lowestHp' }],
+            },
+            {
+                name: '余震横扫', desc: '对所有玩家造成 5 点物理伤害',
+                ops: [{ t: 'damage', n: 5, kind: 'physical', target: 'all' }],
+            },
+        ],
+    },
+    longhand: {
+        id: 'longhand', kind: 'minion', name: '长针游刃', title: '高速切削的分针',
+        desc: '刀刃般的细长指针会反震一切近身蛮力，更怕奇迹与星币。',
+        hp: 34, atk: 4, def: 0,
+        rotation: [0, 1, 2],
+        moves: [
+            {
+                name: '反震齿轮', desc: '自身获得 1 回合「⚙️ 齿轮反震」（受物理攻击反弹 4 点奇迹伤）与 5 点格挡',
+                ops: [
+                    { t: 'status', s: 'thorns', target: 'self', turns: 1 },
+                    { t: 'shield', n: 5, target: 'self' },
+                ],
+            },
+            {
+                name: '分针疾刺', desc: '对手牌最多的玩家造成 6 点奇迹伤害，并施加 2 回合「流血」',
+                ops: [
+                    { t: 'damage', n: 6, kind: 'miracle', target: 'mostHand' },
+                    { t: 'status', s: 'bleed', target: 'mostHand', turns: 2 },
+                ],
+            },
+            {
+                name: '切弦', desc: '对所有玩家造成 4 点物理伤害并施加 1 回合「虚弱」',
+                ops: [
+                    { t: 'damage', n: 4, kind: 'physical', target: 'all' },
+                    { t: 'status', s: 'weak', target: 'all', turns: 1 },
+                ],
+            },
+        ],
+    },
+    riftgear: {
+        id: 'riftgear', kind: 'minion', name: '裂隙发条', title: '时缝中的助推齿轮',
+        desc: '不停为司时巨钟注入加速动能，不先拆掉它会让 Boss 高频连动。',
+        hp: 26, atk: 2, def: 0,
+        rotation: [0, 1],
+        moves: [
+            {
+                name: '注入动能', desc: '为司时巨钟叠加 1 层「⏱ 发条加速」并使所有敌人获得 4 点格挡',
+                ops: [
+                    { t: 'status', s: 'clockAccel', target: 'allyBoss', stacks: 1 },
+                    { t: 'shield', n: 4, target: 'allies' },
+                ],
+            },
+            {
+                name: '时缝干扰', desc: '对所有玩家造成 3 点奇迹伤害并施加 1 回合「❄️ 时滞」',
+                ops: [
+                    { t: 'damage', n: 3, kind: 'miracle', target: 'all' },
+                    { t: 'status', s: 'timeSlow', target: 'all', turns: 1 },
+                ],
+            },
+        ],
+    },
+    clockboss: {
+        id: 'clockboss', kind: 'boss', name: '永停主宰·司时巨钟', title: '吞噬整座钟楼时间的巨大摆锤',
+        desc: '它用发条加速迫近超频，用午夜钟鸣凝滞全场——但击破它的蓄力护盾，就能让齿轮瞬间卡死。',
+        hp: 170, atk: 8, def: 2, dmgReduce: 1,
+        phases: [
+            {
+                below: 0.60,
+                log: '⏳ 时间裂隙撕开！一只「裂隙发条」跃入战场，开始为司时巨钟注入加速动能……',
+                summon: 'riftgear',
+            },
+            {
+                below: 0.30,
+                log: '⚡ 司时巨钟进入永停暴走：每回合结束自动额外获得 1 层「⏱ 发条加速」！',
+            },
+        ],
+        accelPerTurnPhase: 2,
+        chargePayoff: {
+            name: '午夜钟鸣',
+            desc: '对所有玩家造成 12 点奇迹伤害，施加 1 回合「❄️ 时滞」，自身获得 2 层「⏱ 发条加速」',
+            ops: [
+                { t: 'damage', n: 12, kind: 'miracle', target: 'all' },
+                { t: 'status', s: 'timeSlow', target: 'all', turns: 1 },
+                { t: 'status', s: 'clockAccel', target: 'self', stacks: 2 },
+            ],
+        },
+        moves: [
+            {
+                name: '拨快指针', phase: 0, desc: '对所有玩家造成 7 点物理伤害，自身获得 1 层「⏱ 发条加速」与 8 点格挡',
+                ops: [
+                    { t: 'damage', n: 7, kind: 'physical', target: 'all' },
+                    { t: 'status', s: 'clockAccel', target: 'self', stacks: 1 },
+                    { t: 'shield', n: 8, target: 'self' },
+                ],
+            },
+            {
+                name: '局部时停', phase: 0, desc: '对手牌最多的玩家造成 10 点奇迹伤害，并施加时停（多人晕眩 1 回合 / 单人时滞 1 回合）',
+                ops: [
+                    { t: 'damage', n: 10, kind: 'miracle', target: 'mostHand' },
+                    { t: 'timeFreeze', target: 'mostHand' },
+                ],
+            },
+            {
+                name: '零点将至', phase: 0, desc: '获得 18 点格挡并进入「⚠️ 零点蓄力」：下回合将释放「午夜钟鸣」（击破格挡可打断）',
+                ops: [
+                    { t: 'shield', n: 18, target: 'self' },
+                    { t: 'status', s: 'clockCharge', target: 'self' },
+                ],
+            },
+            {
+                name: '回溯修复', phase: 1, desc: '回复 18 点生命，并获得 1 层「⏱ 发条加速」',
+                ops: [
+                    { t: 'heal', n: 18, target: 'self' },
+                    { t: 'status', s: 'clockAccel', target: 'self', stacks: 1 },
+                ],
+            },
+            {
+                name: '指针绞杀', phase: 1, desc: '对血量最少的玩家造成 16 点物理伤害，并施加 1 回合「❄️ 时滞」',
+                ops: [
+                    { t: 'damage', n: 16, kind: 'physical', target: 'lowestHp' },
+                    { t: 'status', s: 'timeSlow', target: 'lowestHp', turns: 1 },
+                ],
+            },
+        ],
+    },
 };
 
-/** PvE 地图。目前只有「港口」 */
+/** PvE 地图 */
 export const PVE_MAPS = [
     {
         id: 'harbor', name: '港口', subtitle: '潮水带来的东西，得由你们送回去',
         desc: '卸货码头、盐雾、和一盏永远修不好的灯。两个看门的东西后面，是港口真正的主人。',
+        bossIntro: '👑 最终战：港口真正的主人。击败它就能离开港口。',
+        winLog: '🏆 **通关！** 港口的潮水退了下去，你们活着走了出来。',
+        loseLog: '💀 全员倒下，港口把你们留了下来……',
         stages: [
             { ...PVE_MONSTERS.dockhand, boss: false },
             { ...PVE_MONSTERS.tidepriest, boss: false },
             { ...PVE_MONSTERS.colossus, boss: true },
+        ],
+    },
+    {
+        id: 'clocktower', name: '失时钟楼', subtitle: '齿轮咬合的滴答声里，时间成了最危险的武器',
+        desc: '双怪协同、齿轮反震与时停破招：选好集火顺序、驱散发条加速，并在零点敲响前击破巨钟护盾。',
+        bossIntro: '👑 最终战：永停主宰·司时巨钟。打破它的蓄力护盾与加速节奏，让时间重新流动！',
+        winLog: '🏆 **通关！** 巨钟的摆锤停下，失时钟楼的时间重新开始流转。',
+        loseLog: '💀 全员倒下，你们被永远定格在了零点之前……',
+        stages: [
+            {
+                id: 'clock_s1', name: '钟卫与调音师', kind: 'minion', boss: false,
+                title: '双生齿轮',
+                desc: '前排青铜钟卫举盾抗伤，后排发条调音师持续回血加攻。',
+                foes: [PVE_MONSTERS.bellguard, PVE_MONSTERS.tuner],
+            },
+            {
+                id: 'clock_s2', name: '长短双针', kind: 'minion', boss: false,
+                title: '快慢协奏',
+                desc: '短针重锤蓄力强袭，长针游刃开启齿轮反震——把握节奏与伤害类型。',
+                foes: [PVE_MONSTERS.shorthand, PVE_MONSTERS.longhand],
+            },
+            { ...PVE_MONSTERS.clockboss, boss: true },
         ],
     },
 ];

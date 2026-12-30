@@ -12,24 +12,39 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import crypto from 'node:crypto';
 import { sendMarkdownChunked } from '../shared/index.js';
 import {
     CARDS, MAJORS, MAJOR_BY_ID, STATUS, CHAR_BY_ID, POTION_POOL, PVE_ONLY_STATUS,
     DEAL_POOL, DEAL_COST, dealOdds, BEAST, HOLY_FATE,
     START_HAND, HAND_LIMIT, OVERFLOW_HP_COST, DRAW_PER_TURN, DRAW_WEIGHTS,
-    BASIC_SUITS, INTUITION_MAP, SELECTABLE_CHARS, CHAR_PAGE_SIZE,
-    PVE_MAPS, PVE_MAP_BY_ID, AWAKENABLE, majorVariant, monsterStats,
-    blindHintOf, foeScaledDamage, foeScaledSupport, formatFoeMoveDesc,
+    BASIC_SUITS, INTUITION_MAP, SELECTABLE_CHARS,
+    PVE_MAPS, PVE_MAP_BY_ID, majorVariant,
+    foeScaledDamage, foeScaledSupport,
 } from './tarot-data.js';
+import {
+    runHooks, registerRelic, unregisterRelic, getRelic, listRelics,
+    registerModifier, unregisterModifier, getModifier, listModifiers, HOOK_EVENTS,
+} from './tarot-hooks.js';
+import { createMediaModule, PANEL_ITEMS } from './tarot-media.js';
+import { createPveModule, foeIntent } from './tarot-pve.js';
+import { createRenderer, pveRanking, btn, row, stripTags } from './tarot-render.js';
+
+export {
+    PANEL_ITEMS, foeIntent, pveRanking,
+    runHooks, registerRelic, unregisterRelic, getRelic, listRelics,
+    registerModifier, unregisterModifier, getModifier, listModifiers, HOOK_EVENTS,
+};
+
+/** 完整引擎文件清单（供 sync-engine / install / test-harness 共享） */
+export const ENGINE_FILES = [
+    'tarot.js', 'tarot-data.js', 'tarot-hooks.js',
+    'tarot-pve.js', 'tarot-render.js', 'tarot-media.js',
+];
 
 const ROOT = process.env.TAROT_HOME
     ? path.join(process.env.TAROT_HOME, 'tarot')
     : path.join(os.homedir(), '.dsh-qqbot', 'tarot');
 const STATE_FILE = path.join(ROOT, 'rooms.json');
-const CARD_IMG_DIR = path.join(ROOT, 'cards');
-const MEDIA_CACHE = path.join(ROOT, 'media-cache.json');
-const API_BASE = 'https://api.bot.qq.com';
 const MAX_PLAYERS = 4;
 const MAPALIAS = {
     剑: 'sword', 宝剑: 'sword', 杯: 'cup', 圣杯: 'cup',
@@ -109,90 +124,9 @@ function saveRooms(rooms) {
     writeJsonAtomic(STATE_FILE, JSON.stringify(rooms, null, 2));
 }
 
-/* ---------------- 卡面素材（素材管理三步上传） ---------------- */
+/* ---------------- 卡面素材与指令面板（委托给 tarot-media.js） ---------------- */
 let pendingImage = null;
-function cardImage(id) {
-    const c = MAJOR_BY_ID.get(id);
-    if (!c) return null;
-    for (const ext of ['.jpg', '.webp']) {
-        const p = path.join(CARD_IMG_DIR, `${c.slug}${ext}`);
-        if (fs.existsSync(p)) return p;
-    }
-    return null;
-}
-let mediaCache = null;
-function loadMediaCache() {
-    if (mediaCache) return mediaCache;
-    try { mediaCache = JSON.parse(fs.readFileSync(MEDIA_CACHE, 'utf8')); } catch { mediaCache = {}; }
-    return mediaCache;
-}
-function saveMediaCache() {
-    try {
-        writeJsonAtomic(MEDIA_CACHE, JSON.stringify(mediaCache));
-    } catch { /* ignore */ }
-}
-async function qqAccessToken(bot) {
-    const creds = typeof bot.getCredentials === 'function' ? bot.getCredentials() : null;
-    const appId = creds?.appId ?? bot.appId;
-    const secret = creds?.clientSecret ?? creds?.secret;
-    if (!appId || !secret) throw new Error('拿不到 appId / clientSecret');
-    if (bot.tokenManager?.getAccessToken) return bot.tokenManager.getAccessToken(appId, secret);
-    const r = await fetch(`${API_BASE}/app/getAppAccessToken`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ appId, clientSecret: secret }),
-    });
-    const j = await r.json();
-    if (!j.access_token) throw new Error(`取 token 失败: ${JSON.stringify(j).slice(0, 160)}`);
-    return j.access_token;
-}
-async function apiRequest(bot, token, method, p, body) {
-    if (bot.apiClient?.request) return bot.apiClient.request(token, method, p, body);
-    const r = await fetch(`${API_BASE}${p}`, {
-        method,
-        headers: { Authorization: `QQBot ${token}`, 'Content-Type': 'application/json' },
-        body: body ? JSON.stringify(body) : undefined,
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(`${p} ${r.status} ${JSON.stringify(j).slice(0, 200)}`);
-    return j;
-}
-const apiPost = (bot, token, p, body) => apiRequest(bot, token, 'POST', p, body);
-async function uploadMarkdownImage(bot, localPath) {
-    if (process.env.TAROT_FAKE_MEDIA === '1') {
-        return { url: `qqbot-media://image/v1/FAKE_${path.basename(localPath)}`, ttl: 7776000 };
-    }
-    const buf = fs.readFileSync(localPath);
-    const md5 = crypto.createHash('md5').update(buf).digest('hex');
-    const sha1 = crypto.createHash('sha1').update(buf).digest('hex');
-    const low = localPath.toLowerCase();
-    const contentType = low.endsWith('.png') ? 'image/png' : low.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
-    const token = await qqAccessToken(bot);
-    const prep = await apiPost(bot, token, '/v2/media-images/prepare', {
-        file_name: path.basename(localPath), file_size: buf.length, content_type: contentType, md5, sha1,
-    });
-    const put = await fetch(prep.presigned_url, {
-        method: 'PUT', headers: { 'Content-Type': contentType }, body: buf,
-    });
-    if (!put.ok) throw new Error(`预签名 PUT ${put.status}`);
-    const done = await apiPost(bot, token, '/v2/media-images/complete', { upload_id: prep.upload_id, md5 });
-    if (!done?.url) throw new Error('complete 未返回 url');
-    return { url: done.url, ttl: Number(done.ttl ?? 7776000) };
-}
-async function imageRef(bot, id) {
-    const c = MAJOR_BY_ID.get(id);
-    const local = cardImage(id);
-    if (!c || !local) return '';
-    const cache = loadMediaCache();
-    let e = cache[c.slug];
-    if (!e?.url || (e.exp && Date.now() > e.exp)) {
-        const up = await uploadMarkdownImage(bot, local);
-        e = { url: up.url, exp: Date.now() + Math.max(600, up.ttl - 86400) * 1000 };
-        cache[c.slug] = e;
-        saveMediaCache();
-    }
-    return `![${c.name} #220px #398px](${e.url})`;
-}
+const { imageRef, syncPanels } = createMediaModule({ root: ROOT, writeJsonAtomic });
 
 /* ---------------- 手牌 ---------------- */
 const handTotal = (p) => Object.values(p.hand).reduce((a, b) => a + b, 0);
@@ -211,7 +145,9 @@ function addCard(room, p, id, n = 1, log) {
     // 注意：只作用于「此刻获得的这张牌」，手牌里原有的牌不会被追溯转换——
     // 模仿者模仿莽夫期间也一样，模仿结束手牌保持原样。
     if (has(p, 'brute') && CARDS[id].kind === 'minor' && id !== 'pistol') real = 'sword';
-    const space = HAND_LIMIT - handTotal(p);
+    const hlCtx = runHooks('onHandLimit', { room, actor: p, limit: HAND_LIMIT });
+    const handCap = Math.max(1, Math.floor(hlCtx.limit ?? HAND_LIMIT));
+    const space = handCap - handTotal(p);
     const add = Math.min(n, Math.max(0, space));
     if (add > 0) p.hand[real] = (p.hand[real] ?? 0) + add;
     const overflow = n - add;
@@ -228,9 +164,14 @@ function addCard(room, p, id, n = 1, log) {
             }
             const guard = Math.floor(overflow / 2);
             if (guard > 0) addShield(room, p, guard, log);
+            runHooks('onOverflow', { room, actor: p, dropped: overflow, hpCost: 0, alchemy: true, log });
         } else {
-            p.hp -= overflow * OVERFLOW_HP_COST;
-            log?.push(`⚠️ ${p.name} 手牌超上限，丢弃 ${overflow} 张，生命 -${overflow * OVERFLOW_HP_COST}`);
+            const ovCtx = runHooks('onOverflow', {
+                room, actor: p, dropped: overflow, hpCost: overflow * OVERFLOW_HP_COST, alchemy: false, log,
+            });
+            const cost = Math.max(0, Math.floor(ovCtx.hpCost ?? 0));
+            if (cost > 0) p.hp -= cost;
+            log?.push(`⚠️ ${p.name} 手牌超上限，丢弃 ${overflow} 张，生命 -${cost}`);
             if (p.hp <= 0) { fall(room, p, log); return add; }
         }
     }
@@ -287,7 +228,7 @@ function purgeStatuses(target, kind, log, { skipAwaken = false, oneLayer = false
         : `${target.name} 没有可净化的${kind === 'buff' ? '增益' : '负面'}效果`);
     return cleared;
 }
-function addStatus(room, p, key, { stacks = 1, turns = 0 } = {}, log) {
+function addStatus(room, p, key, { stacks = 1, turns = 0, fresh = false } = {}, log) {
     const meta = STATUS[key];
     if (!meta) return;
     if (meta.kind === 'debuff') {
@@ -331,12 +272,17 @@ function addStatus(room, p, key, { stacks = 1, turns = 0 } = {}, log) {
             else s.turns = Math.max(s.turns, turns);
             break;
     }
+    if (fresh && s.turns > 0) s.fresh = true;
     log?.push(`${p.name} 获得「${meta.name}」${s.stacks > 1 ? `×${s.stacks}` : ''}${s.turns ? `（${s.turns} 回合）` : ''}`);
 }
 function tickStatuses(p, log) {
     p.statuses = (p.statuses ?? []).filter((s) => {
         // 未知/已删除的状态键直接丢掉，避免渲染或计时时报错
         if (!STATUS[s.key]) return false;
+        if (s.fresh) {
+            delete s.fresh;
+            return true;
+        }
         if (s.turns > 0) {
             s.turns -= 1;
             if (s.turns <= 0) {
@@ -500,6 +446,8 @@ function heal(room, p, n, log) {
         amt = Math.floor(amt / 2);
         log?.push(`🩸 ${p.name} 处于流血状态，回复减半为 ${amt}`);
     }
+    const healCtx = runHooks('onHeal', { room, actor: p, target: p, amount: amt, log });
+    amt = Math.max(0, Math.floor(healCtx.amount ?? amt));
     // 驯兽师：猛兽活着时优先回猛兽；猛兽满血后的溢出治疗回给本体
     const beast = beastOf(p);
     let real = 0;
@@ -512,14 +460,19 @@ function heal(room, p, n, log) {
             log?.push(`🐺 ${p.name} 的猛兽回复 ${bReal}（${beast.hp}/${beast.maxHp}）`);
         }
         const overflow = amt - bReal;
+        let remOverflow = overflow;
         if (overflow > 0 && p.hp < p.maxHp) {
             const pBefore = p.hp;
             p.hp = Math.min(p.maxHp, p.hp + overflow);
             const pReal = p.hp - pBefore;
+            remOverflow = overflow - pReal;
             if (pReal > 0) {
                 real += pReal;
                 log?.push(`💚 溢出治疗回复 ${p.name} 本体 ${pReal}（${p.hp}/${p.maxHp}）`);
             }
+        }
+        if (remOverflow > 0) {
+            runHooks('onOverheal', { room, actor: p, target: p, overflow: remOverflow, addShield, log });
         }
         if (real > 0 && p.stats) p.stats.healed += real;
         return real;
@@ -527,6 +480,7 @@ function heal(room, p, n, log) {
     const before = p.hp;
     p.hp = Math.min(p.maxHp, p.hp + amt);
     real = p.hp - before;
+    const overheal = amt - real;
     if (real > 0) {
         if (p.stats) p.stats.healed += real;
         log?.push(`${p.name} 回复 ${real}`);
@@ -541,6 +495,9 @@ function heal(room, p, n, log) {
             }
         }
     }
+    if (overheal > 0) {
+        runHooks('onOverheal', { room, actor: p, target: p, overflow: overheal, addShield, log });
+    }
     return real;
 }
 function addShield(room, p, n, log) {
@@ -550,6 +507,8 @@ function addShield(room, p, n, log) {
     if (room.turn?.shieldDouble && !isFoe(p)) amt *= 2;
     // 罪孽深重：格挡效果 -25%
     if (getStatus(p, 'deepSin')) amt = Math.floor(amt * 0.75);
+    const shCtx = runHooks('onShield', { room, actor: p, target: p, amount: amt, log });
+    amt = Math.max(0, Math.floor(shCtx.amount ?? amt));
     p.shield += amt;
     log?.push(`${p.name} 格挡 +${amt}（现 ${p.shield}）`);
     return amt;
@@ -578,6 +537,8 @@ function dealDamage(room, from, to, amount, kind, log, opts = {}) {
     if (str) amt += str.stacks;
     const strAwk = getStatus(from, 'strAwaken');
     if (strAwk) amt += strAwk.stacks;
+    const accel = getStatus(from, 'clockAccel');
+    if (accel) amt += accel.stacks * 2;
     if (getStatus(to, 'guilty')) amt += 1;
     // 罪孽深重：受到的伤害 +3
     if (getStatus(to, 'deepSin')) amt += 3;
@@ -651,6 +612,9 @@ function dealDamage(room, from, to, amount, kind, log, opts = {}) {
     // 飞行（天使）：受到的物理伤害降低 25%
     if (kind === 'physical' && getStatus(to, 'flight')) amt = Math.floor(amt * 0.75);
 
+    const dmgCtx = runHooks('onBeforeDamage', { room, actor: from, target: to, amount: amt, kind, opts, log });
+    amt = Math.max(0, Math.floor(dmgCtx.amount ?? amt));
+
     // 死亡·逆位：本回合所有伤害为真实伤害，无视格挡与防御（「终结」状态）
     const trueDmg = getStatus(from, 'trueDmg');
     let blocked = 0;
@@ -672,6 +636,11 @@ function dealDamage(room, from, to, amount, kind, log, opts = {}) {
         log?.push(`🔩 ${to.name} 的「金属化」反弹 ${amt} 点物理伤害`);
         dealDamage(room, to, from, amt, 'physical', log, { reflected: true });
     }
+    // 齿轮反震（长针游刃）：受到物理攻击时向攻击者反弹 4 点奇迹伤害
+    if (kind === 'physical' && (amt > 0 || blocked > 0) && !opts.reflected && from !== to && getStatus(to, 'thorns')) {
+        log?.push(`⚙️ ${to.name} 的「齿轮反震」反弹 4 点奇迹伤害`);
+        dealDamage(room, to, from, 4, 'miracle', log, { reflected: true });
+    }
     if (amt > 0 && !beastOf(to) && to.hp - amt <= 0 && (to.hand.guard ?? 0) > 0) {
         takeCard(to, 'guard', 1);
         to.hp = Math.min(to.maxHp, 5);
@@ -690,12 +659,14 @@ function dealDamage(room, from, to, amount, kind, log, opts = {}) {
             beast.alive = false;
             log?.push('💀 猛兽倒下了，驯兽师本体暴露');
         }
+        runHooks('onAfterDamage', { room, actor: from, target: to, dealt: amt, blocked, kind, opts, log });
         return amt;
     }
 
     to.hp -= amt;
     recordDamage(from, to, amt);
     log?.push(`${from.name} → ${to.name} ${amt} 点${kind === 'physical' ? '物理' : '奇迹'}伤害${blocked ? `（格挡吸收 ${blocked}）` : ''}`);
+    runHooks('onAfterDamage', { room, actor: from, target: to, dealt: amt, blocked, kind, opts, log });
 
     // 天使：自己造成的物理伤害附带 20% 的奇迹伤害
     if (kind === 'physical' && from !== to && from.charId === 'angel' && amt > 0 && to.hp > 0 && !opts.holyRider) {
@@ -786,8 +757,16 @@ function playCard(room, p, id, log, opts = {}) {
     takeCard(p, real, 1);
     log?.push(`${p.name} 打出 ${cardName(real)}${as ? `（视为${cardName(as)}）` : ''}`);
 
-    if (as) { playBase(room, p, as, log, opts); return true; }
-    if (meta.base) { playBase(room, p, meta.base, log, opts); return !meta.noPlayCost; }
+    if (as) {
+        playBase(room, p, as, log, opts);
+        runHooks('onPlayCard', { room, actor: p, cardId: real, as, drawCard, addShield, heal, log });
+        return true;
+    }
+    if (meta.base) {
+        playBase(room, p, meta.base, log, opts);
+        runHooks('onPlayCard', { room, actor: p, cardId: real, base: meta.base, drawCard, addShield, heal, log });
+        return !meta.noPlayCost;
+    }
     switch (real) {
         case 'sword': {
             const v = num(p, 3 + (getStatus(p, 'swordUp')?.stacks ?? 0));
@@ -868,6 +847,7 @@ function playCard(room, p, id, log, opts = {}) {
         }
         default: break;
     }
+    runHooks('onPlayCard', { room, actor: p, cardId: real, drawCard, addShield, heal, log });
     return !meta.noPlayCost;
 }
 
@@ -879,7 +859,9 @@ export function playLimit(room, p) {
     if (has(p, 'brute') && p.hp < p.maxHp * 0.5) n += 1;   // 莽夫：只有半血以下才 +1
     if (has(p, 'uniform') && p.turnsPlayed % 2 === 0) n += 1;
     if (room.turn.playDouble) n *= 2;   // 倒吊人正位：下回合出牌数翻倍
-    return n;
+    if (getStatus(p, 'timeSlow')) n = Math.max(1, n - 1);   // 时滞：出牌上限 -1（保底 1）
+    const ctx = runHooks('onPlayLimit', { room, actor: p, limit: n });
+    return Math.max(0, Math.floor(ctx.limit ?? n));
 }
 /* ---------------- 回合 / 胜负 ---------------- */
 /**
@@ -890,22 +872,23 @@ export function playLimit(room, p) {
 function checkEnd(room, log) {
     if (room.phase === 'ended') return true;
     if (room.mode === 'pve') {
+        const map = PVE_MAP_BY_ID.get(room.pve?.mapId) ?? PVE_MAPS[0];
         if (!alivePlayers(room).length) {
             room.phase = 'ended';
             room.winner = null;
             room.pve = { ...room.pve, won: false };
-            log?.push('💀 全员倒下，港口把你们留了下来……');
+            log?.push(map?.loseLog ?? '💀 全员倒下，你们没能走出来……');
             return true;
         }
         if (!room.pve?.active) return false;
         if (!hasFoes(room)) {
-            const map = PVE_MAP_BY_ID.get(room.pve.mapId) ?? PVE_MAPS[0];
+            runHooks('onBattleClear', { room, heal, addShield, log });
             const last = room.pve.stageIndex >= (map?.stages.length ?? 1) - 1;
             if (last) {
                 room.phase = 'ended';
                 room.pve = { ...room.pve, won: true, cleared: map.stages.length };
                 room.winner = '团队';
-                log?.push('🏆 **通关！** 港口的潮水退了下去，你们活着走了出来。');
+                log?.push(map?.winLog ?? '🏆 **通关！** 你们活着走了出来。');
                 return true;
             }
             startAwaken(room, log);
@@ -942,241 +925,16 @@ function advanceTurn(room) {
     return true;
 }
 
-/* ---------------- PvE：怪物 / 阶段 / 觉醒 / 结算 ---------------- */
+/* ---------------- PvE：怪物 / 阶段 / 觉醒 / 怪物回合（委托给 tarot-pve.js） ---------------- */
 const freshTurn = () => ({
     addDmg: 0, playBonus: 0, extraTurnAfter: false, extraMiracle: 0,
     skipPhase: false, playDouble: false, shieldDouble: false,
 });
 
-/** 按玩家人数缩放后生成一只怪物 */
-function makeFoe(room, stage) {
-    const st = monsterStats(stage, room.players.length);
-    return {
-        side: 'foe', kind: stage.kind ?? 'minion', id: stage.id, name: stage.name,
-        title: stage.title ?? '', desc: stage.desc ?? '',
-        hp: st.hp, maxHp: st.hp, atk: st.atk, baseAtk: stage.atk ?? st.atk, def: st.def, dmgReduce: st.dmgReduce,
-        playerCount: room.players.length,
-        shield: 0, statuses: [], alive: true, hand: {}, charId: null, passive: null,
-        moveIndex: 0, phase: 0, isBoss: !!stage.boss, stage,
-        turnsPlayed: 0, stats: null,
-    };
-}
-/** PvE 开战洗牌堆时，把已觉醒的塔罗牌保底洗入前半段（前 10 张内，pop() 从尾部出牌） */
-function seedAwakenedBag(room) {
-    if (MAJOR_DRAW_MODE !== 'bag') return;
-    const awakened = room.pve?.awakened ?? [];
-    if (!awakened.length) return;
-    const awkSet = new Set(awakened);
-    const others = shuffle(MAJORS.map((c) => c.id).filter((id) => !awkSet.has(id)));
-    const frontCount = Math.min(10, MAJORS.length);
-    const frontOthers = Math.max(0, frontCount - awakened.length);
-    const topSlice = shuffle([...awakened, ...others.slice(0, frontOthers)]);
-    const bottomSlice = others.slice(frontOthers);
-    room.majorBag = [...bottomSlice, ...topSlice];
-}
-function spawnStage(room, log) {
-    const map = PVE_MAP_BY_ID.get(room.pve.mapId) ?? PVE_MAPS[0];
-    const stage = map.stages[room.pve.stageIndex] ?? map.stages[map.stages.length - 1];
-    room.foes = [makeFoe(room, stage)];
-    room.pve.target = 0;
-    room.pve.stageName = stage.name;
-    room.pve.stageKind = stage.kind;
-    seedAwakenedBag(room);
-    const foe = room.foes[0];
-    log?.push(`⚔️ **${map.name} · 第 ${room.pve.stageIndex + 1}/${map.stages.length} 战：${foe.name}**（${foe.hp} 点生命）`);
-    if (foe.isBoss) {
-        log?.push(`👑 最终战：${stage.title}。击败它就能离开港口。`);
-        // 圣女加强：迎击 Boss 时，神启如果没有可用次数，补一次
-        for (const p of room.players) {
-            if (p.charId === 'saint' && p.usedOnce) {
-                p.usedOnce = false;
-                log?.push(`✨ ${p.name} 面对港口主宰，重新获得了「神启」`);
-            }
-        }
-    }
-}
-/** 小怪被清光：进入全员觉醒投票 */
-function startAwaken(room, log) {
-    const options = AWAKENABLE.filter((id) => !(room.pve.awakened ?? []).includes(id));
-    if (!options.length) {
-        log?.push('✨ 所有可觉醒的塔罗牌都已经觉醒了');
-        beginNextStage(room, log);
-        return;
-    }
-    room.phase = 'awaken';
-    room.pve.picks = {};
-    room.pve.options = options;
-    room.major = null;
-    room.wheel = null;
-    room.pick = null;
-    room.hiddenFor = null;
-    log?.push('🏅 **战斗胜利！** 从下面选一张塔罗牌觉醒：所有人选完后按票数决定，票数相同则随机。');
-}
-/** 觉醒结束，进入下一阶段（只保留血量与角色进度） */
-function beginNextStage(room, log) {
-    room.pve.stageIndex += 1;
-    room.pve.cleared = room.pve.stageIndex;
-    room.pve.picks = {};
-    room.pve.options = null;
-    room.pve.active = true;
-    room.pve.justiceFirst = false;
-    room.phase = 'major';
-    room.major = null;
-    room.wheel = null;
-    room.pick = null;
-    room.hiddenFor = null;
-    room.teamPeek = null;
-    for (const p of room.players) {
-        // 新的一场战斗：只保留血量与角色进度（圣胎宿命、猛兽成长、技能计数…）。
-        // 增益/负面状态、星币累计、格挡、技能 CD 全部清零。
-        p.shield = 0;
-        p.coinsTotal = 0;
-        p.coinBonus = 0;
-        p.coinStep = 0;
-        p.coinIdleTurns = 0;
-        p.coinPlayedThisTurn = false;
-        p.atkBonusThisTurn = 0;
-        p.playedThisTurn = 0;
-        p.doubleAttack = false;
-        p.gamblerCurse = false;
-        p.cupConvert = null;
-        p.trade = null;
-        p.market = null;
-        p.divine = null;
-        p.usedMajors = [];
-        p.skillCd = 0;
-        if (p.beast) p.beast.skillCd = 0;
-        // 永久状态（如天使的「飞行」）属于角色形态，保留
-        p.statuses = (p.statuses ?? []).filter((s) => STATUS[s.key]?.permanent);
-        // 每场战斗重置手牌，但恶魔交易给的牌（凝视 / 护体 / 精血）保留
-        const keep = {};
-        for (const id of ['gaze', 'guard', 'blood']) if ((p.hand?.[id] ?? 0) > 0) keep[id] = p.hand[id];
-        const start = p.passive === 'brute' ? { sword: 8 } : { ...START_HAND };
-        p.hand = { ...start, ...keep };
-    }
-    log?.push('🃏 新的一场战斗：手牌已重置（恶魔交易获得的牌保留）');
-    spawnStage(room, log);
-    room.turnIndex = Math.max(0, firstAliveIndex(room));
-    room.actedThisRound = [];
-    room.round += 1;
-    beginTurn(room, log);
-}
-/** 计算怪物下一招的候选列表（不改状态；供 foeMove / foeIntent 共用） */
-function foeMovePlan(foe) {
-    const stage = foe.stage;
-    const moves = stage?.moves ?? [];
-    if (!moves.length) return { list: [], phase: foe.phase ?? 0, moves };
-    let phase = Math.max(0, foe.phase ?? 0);
-    let list;
-    if (stage.phases?.length) {
-        const ratio = foe.hp / Math.max(1, foe.maxHp);
-        let reached = 0;
-        for (let i = 0; i < stage.phases.length; i++) if (ratio < stage.phases[i].below) reached = i + 1;
-        phase = Math.max(phase, reached);
-        list = moves.map((_, i) => i).filter((i) => (moves[i].phase ?? 0) <= phase);
-        if (!list.length) list = moves.map((_, i) => i);
-    } else if (stage.rotation?.length) {
-        list = stage.rotation;
-    } else {
-        list = moves.map((_, i) => i);
-    }
-    return { list, phase, moves };
-}
-/** 怪物选招：小怪按 rotation 轮转；Boss 按血量阶段解锁招式 */
-function foeMove(foe, log) {
-    const stage = foe.stage;
-    const moves = stage?.moves ?? [];
-    if (!moves.length) return null;
-    if (stage.phases?.length) {
-        const plan = foeMovePlan(foe);
-        while (foe.phase < plan.phase) {
-            foe.phase += 1;
-            const ph = stage.phases[foe.phase - 1];
-            if (ph?.log) log?.push(ph.log);
-        }
-    }
-    const plan = foeMovePlan(foe);
-    const list = plan.list.length ? plan.list : moves.map((_, i) => i);
-    const idx = ((foe.moveIndex ?? 0) % list.length + list.length) % list.length;
-    const at = list[idx];
-    foe.moveIndex = (idx + 1) % list.length;
-    return moves[at] ?? moves[0];
-}
-/**
- * 敌人意图：给界面用，按当前血量预判下一招，但**不推进任何状态**。
- * 返回 { name, desc, phase, stunned, extra }
- */
-export function foeIntent(room, foe) {
-    if (!foe || !foe.alive) return null;
-    const stage = foe.stage;
-    const moves = stage?.moves ?? [];
-    if (!moves.length) return null;
-    if (getStatus(foe, 'stun')) {
-        return { name: '晕眩', desc: '跳过下个回合', phase: foe.phase ?? 0, stunned: true, extra: false };
-    }
-    const plan = foeMovePlan(foe);
-    const list = plan.list.length ? plan.list : moves.map((_, i) => i);
-    const move = moves[list[foe.moveIndex % list.length]];
-    if (!move) return null;
-    const extra = stage.extraActionPhase != null && plan.phase >= stage.extraActionPhase;
-    return {
-        name: move.name,
-        desc: formatFoeMoveDesc(foe, move),
-        phase: plan.phase,
-        stunned: false,
-        extra,
-    };
-}
-function foeTurn(room, foe, log) {
-    if (!foe.alive || room.phase === 'ended' || room.phase === 'awaken') return;
-    if (getStatus(foe, 'stun')) {
-        foe.statuses = foe.statuses.filter((s) => s.key !== 'stun');
-        log?.push(`💫 ${foe.name} 被晕眩，跳过了这个回合`);
-        tickStatuses(foe, log);
-        cleanupStatuses(foe);
-        return;
-    }
-    if (foe.shield > 0) {
-        const before = foe.shield;
-        foe.shield = Math.floor(foe.shield / 2);
-        if (before !== foe.shield) log?.push(`🛡 ${foe.name} 的格挡减半（${before} → ${foe.shield}）`);
-    }
-    const move = foeMove(foe, log);
-    if (move) {
-        const desc = formatFoeMoveDesc(foe, move);
-        log?.push(`👹 **${foe.name}** 使用「${move.name}」${desc ? `：${desc}` : ''}`);
-        resolveOps(room, foe, move.ops, log);
-    }
-    // 残血 Boss 每回合追加一次行动
-    const stage = foe.stage;
-    if (foe.alive && stage.extraActionPhase != null && foe.phase >= stage.extraActionPhase
-        && room.phase !== 'ended' && room.phase !== 'awaken') {
-        const extra = foeMove(foe, log);
-        if (extra) {
-            const extraDesc = formatFoeMoveDesc(foe, extra);
-            log?.push(`⚡ **${foe.name} 崩坏追击**：追加「${extra.name}」${extraDesc ? `：${extraDesc}` : ''}`);
-            resolveOps(room, foe, extra.ops, log);
-        }
-    }
-    tickStatuses(foe, log);
-    cleanupStatuses(foe);
-}
-/** 所有玩家行动完 → 怪物依次行动 */
-function runFoeTurns(room, log) {
-    for (const foe of foesOf(room)) {
-        if (room.phase === 'ended' || room.phase === 'awaken') break;
-        foeTurn(room, foe, log);
-        if (checkEnd(room, log)) break;
-    }
-    let taunted = false;
-    for (const p of room.players) {
-        if (getStatus(p, 'taunt')) {
-            p.statuses = p.statuses.filter((s) => s.key !== 'taunt');
-            taunted = true;
-        }
-    }
-    if (taunted) log?.push('🛡 嘲讽效果结束');
-}
+const { spawnStage, startAwaken, beginNextStage, runFoeTurns } = createPveModule({
+    MAJOR_DRAW_MODE, shuffle, getStatus, addStatus, tickStatuses, cleanupStatuses,
+    foesOf, firstAliveIndex, resolveOps, checkEnd, beginTurn,
+});
 /**
  * 一位玩家的回合结束后的公共流程：判胜负 → 额外回合 → 轮转 → （PvE）怪物行动。
  * 返回 false 表示不该再 beginTurn（战斗已经结束 / 进入觉醒）。
@@ -1284,16 +1042,22 @@ function beginTurn(room, log) {
         log.push(`🛡 ${p.name} 的格挡在回合开始时减半（${before} → ${p.shield}）`);
     }
 
+    const tsCtx = runHooks('onTurnStart', { room, actor: p, extraDraw: 0, addShield, heal, addStatus, log });
+
     if (getStatus(p, 'noDraw')) {
         log.push(`🚫 ${p.name} 处于「闭关」，本回合无法抽牌`);
     } else {
-        let n = DRAW_PER_TURN;
+        let n = DRAW_PER_TURN + Math.floor(tsCtx.extraDraw ?? 0);
         if (has(p, 'uniform') && p.turnsPlayed % 2 === 0) n += 1;
         if (getStatus(p, 'fog')) {
             n = Math.max(0, n - 1);
             log.push(`🌫 迷雾干扰：${p.name} 本回合抽牌数 -1（抽 ${n} 张）`);
         }
-        drawCard(room, p, log, n);
+        if (getStatus(p, 'timeSlow')) {
+            n = Math.max(0, n - 1);
+            log.push(`❄️ 时滞干扰：${p.name} 本回合抽牌数 -1（抽 ${n} 张）`);
+        }
+        drawCard(room, p, log, Math.max(0, n));
         if (has(p, 'uniform') && p.turnsPlayed % 2 === 0) {
             log.push(`⛏ ${p.name} 的考古直觉：额外抽 1 张，出牌数 +1`);
         }
@@ -1311,7 +1075,7 @@ function beginTurn(room, log) {
         id = p.forceNextMajor;
         p.forceNextMajor = null;
         p.peekId = null;
-        log.push('🎴 世界逆位生效：这张大牌被固定为「愚者」');
+        log.push(`🎴 世界逆位生效：这张大牌被固定为「${MAJOR_BY_ID.get(id)?.name ?? '愚者'}」`);
     }
     if (id == null && typeof p.peekId === 'number') {
         id = p.peekId;
@@ -1396,6 +1160,7 @@ function endTurn(room, log) {
         p.devilTurns = (p.devilTurns ?? 0) + 1;
         if (p.devilTurns >= 6) { p.hp = 0; p.alive = false; log.push(`⏳ ${p.name} 的契约到期，魂飞魄散`); }
     }
+    runHooks('onTurnEnd', { room, actor: p, addShield, heal, log });
     tickStatuses(p, log);
     cleanupStatuses(p);
     // 孤高：回合结束失去一层
@@ -1473,11 +1238,20 @@ function resolveOps(room, actor, ops, log, depth = 0) {
                 : -handTotal(x));
         return [list.slice().sort((a, b) => val(a) - val(b))[0]];
     };
+    /** 友军定向：最低血量比例 / 己方 Boss */
+    const allyBy = (key) => {
+        const list = alliesOf(room, actor).filter((x) => x.alive);
+        if (!list.length) return [actor];
+        if (key === 'allyBoss') return [list.find((x) => x.isBoss) ?? list[0]];
+        return [list.slice().sort((a, b) => (a.hp / Math.max(1, a.maxHp)) - (b.hp / Math.max(1, b.maxHp)))[0]];
+    };
     /** 目标集合：self / allies / enemy（单体）/ all（所有敌人）/ random / 智能点名 */
     const targetsOf = (op) => {
         switch (op.target) {
             case 'self': return [actor];
             case 'allies': return alliesOf(room, actor);
+            case 'allyLowestHp':
+            case 'allyBoss': return allyBy(op.target);
             case 'all': return enemiesOf(room, actor);
             case 'random': return [randomEnemy(room, actor)];
             case 'lowestHp':
@@ -1492,6 +1266,8 @@ function resolveOps(room, actor, ops, log, depth = 0) {
             case 'enemy': return [foe ?? actor];
             case 'all': return enemiesOf(room, actor);
             case 'allies': return alliesOf(room, actor);
+            case 'allyLowestHp':
+            case 'allyBoss': return allyBy(op.target);
             case 'random': return [randomEnemy(room, actor)];
             case 'lowestHp':
             case 'lowestDef':
@@ -1577,10 +1353,13 @@ function resolveOps(room, actor, ops, log, depth = 0) {
                 break;
             }
             case 'gainIntuition': {
-                for (let i = 0; i < op.n; i++) {
-                    const c = INTUITION_MAP[pick(BASIC_SUITS)];
-                    addCard(room, actor, c, 1, log);
-                    log.push(`${actor.name} 获得 1 张${cardName(c)}`);
+                for (const t of ownTargetsOf(op)) {
+                    if (!t?.alive) continue;
+                    for (let i = 0; i < op.n; i++) {
+                        const c = INTUITION_MAP[pick(BASIC_SUITS)];
+                        addCard(room, t, c, 1, log);
+                        log.push(`${t.name} 获得 1 张${cardName(c)}`);
+                    }
                 }
                 break;
             }
@@ -1679,7 +1458,9 @@ function resolveOps(room, actor, ops, log, depth = 0) {
             case 'status': {
                 for (const t of statusTargetsOf(op)) {
                     if (!t?.alive) continue;
-                    addStatus(room, t, op.s, { stacks: op.stacks ?? 1, turns: op.turns ?? 0 }, log);
+                    // 怪物在自己回合内给自己/队友怪挂的限时状态跳过当回合末一次结算，保证覆盖完整一轮玩家行动
+                    const fresh = isFoe(actor) && isFoe(t) && (op.turns ?? 0) > 0;
+                    addStatus(room, t, op.s, { stacks: op.stacks ?? 1, turns: op.turns ?? 0, fresh }, log);
                 }
                 break;
             }
@@ -1773,18 +1554,24 @@ function resolveOps(room, actor, ops, log, depth = 0) {
             }
             case 'loseHpDamage': {
                 const lost = Math.max(0, actor.maxHp - actor.hp);
-                const dmg = Math.floor(lost * op.ratio);
+                let dmg = Math.floor(lost * op.ratio);
+                if (op.min > 0) dmg = Math.max(op.min, dmg);
+                if (op.cap > 0) dmg = Math.min(op.cap, dmg);
                 log.push(`⚖️ ${actor.name} 已损失 ${lost} 点生命，造成 ${dmg} 点奇迹伤害`);
-                if (dmg > 0) dealDamage(room, actor, foe, dmg, 'miracle', log);
+                if (dmg > 0) {
+                    const list = op.target ? targetsOf(op) : [foe];
+                    for (const t of list) if (t?.alive) dealDamage(room, actor, t, dmg, 'miracle', log);
+                }
                 break;
             }
             case 'coinShield': {
-                // 审判逆位：把手里的星币全部换成格挡
+                // 审判逆位：把手里的星币全部换成格挡（觉醒版可给全队加格挡，但只消耗自身星币）
                 const coins = actor.hand.coin ?? 0;
                 if (coins <= 0) { log.push(`🪙 ${actor.name} 手上没有星币`); break; }
                 takeCard(actor, 'coin', coins);
                 log.push(`🪙 ${actor.name} 消耗了 ${coins} 张星币`);
-                addShield(room, actor, coins * op.per, log);
+                const recipients = op.target === 'allies' ? alliesOf(room, actor) : [actor];
+                for (const t of recipients) if (t?.alive) addShield(room, t, coins * op.per, log);
                 break;
             }
             case 'discardHalf': {
@@ -1879,9 +1666,77 @@ function resolveOps(room, actor, ops, log, depth = 0) {
                 break;
             }
             case 'corruptOne': {
-                room.pick = { kind: 'corrupt', ownerKey: actor.openid };
+                room.pick = { kind: 'corrupt', ownerKey: actor.openid, feelCount: op.feelCount ?? 1 };
                 room.phase = 'discard';
                 log.push(`🖤 ${actor.name} 要选择一张手牌变成「绝望」`);
+                break;
+            }
+            case 'convertAlliesHope': {
+                const n = op.n ?? 2;
+                for (const t of alliesOf(room, actor)) {
+                    if (!t?.alive || t === actor) continue;
+                    let converted = 0;
+                    for (let i = 0; i < n; i++) {
+                        // 优先转化废牌/绝望/普通小牌，避免动希望/手枪/恶魔护体
+                        const list = handList(t).filter((id) => id !== 'hope' && id !== 'pistol' && id !== 'guard');
+                        if (!list.length) break;
+                        const bad = list.filter((id) => id === 'junk' || id === 'despair');
+                        const chosen = bad.length ? pick(bad) : pick(list);
+                        if (takeCard(t, chosen, 1)) {
+                            addCard(room, t, 'hope', 1, log);
+                            converted++;
+                        }
+                    }
+                    if (converted > 0) log.push(`✨ ${t.name} 的 ${converted} 张手牌转化为「希望」`);
+                }
+                break;
+            }
+            case 'purgeBurst': {
+                for (const t of targetsOf(op)) {
+                    if (!t?.alive) continue;
+                    const cleared = purgeStatuses(t, op.kind, log, op);
+                    const dmg = (op.base ?? 0) + cleared * (op.per ?? 0);
+                    if (dmg > 0 && t.alive) {
+                        log.push(`☀️ 太阳净化爆发：对 ${t.name} 造成 ${dmg} 点奇迹伤害${cleared ? `（含 ${cleared} 项驱散加成）` : ''}`);
+                        dealDamage(room, actor, t, dmg, 'miracle', log);
+                    }
+                }
+                break;
+            }
+            case 'handPlayBonus': {
+                const per = Math.max(1, op.per ?? 5);
+                const bonus = Math.floor(handTotal(actor) / per);
+                if (bonus > 0) {
+                    room.turn.playBonus += bonus;
+                    log.push(`🌍 ${actor.name} 手牌充盈（${handTotal(actor)} 张）：本回合出牌数 +${bonus}`);
+                }
+                break;
+            }
+            case 'forceAwakenOrFool': {
+                const total = handTotal(actor);
+                actor.hand = {};
+                const extra = op.extraDraw ?? 0;
+                log.push(`🃏 ${actor.name} 丢弃全部 ${total} 张手牌`);
+                const drawN = total + extra;
+                if (drawN > 0) drawCard(room, actor, log, drawN);
+                const awkPool = (room.pve?.awakened ?? []).filter((x) => MAJOR_BY_ID.has(x));
+                const nextId = awkPool.length ? pick(awkPool) : 0;
+                actor.forceNextMajor = nextId;
+                log.push(`🎴 你的下一张大牌将变为「${MAJOR_BY_ID.get(nextId).name}」${awkPool.length ? '（已觉醒）' : ''}`);
+                break;
+            }
+            case 'timeFreeze': {
+                const solo = alivePlayers(room).length <= 1;
+                for (const t of targetsOf(op)) {
+                    if (!t?.alive) continue;
+                    if (solo) {
+                        addStatus(room, t, 'timeSlow', { turns: 1 }, log);
+                        log.push(`❄️ 局部时滞：${t.name} 下回合出牌上限与抽牌数 -1`);
+                    } else {
+                        addStatus(room, t, 'stun', { turns: 1 }, log);
+                        log.push(`❄️ 时间冻结：${t.name} 陷入 1 回合晕眩！`);
+                    }
+                }
                 break;
             }
             case 'choosePurge': {
@@ -1929,9 +1784,11 @@ function resolveOps(room, actor, ops, log, depth = 0) {
                 for (const t of enemiesOf(room, actor)) {
                     if (!t.alive) continue;
                     const n = (t.statuses ?? []).filter((s) => STATUS[s.key]?.kind === 'debuff').length;
-                    if (n > 0) {
-                        log.push(`⚖️ ${t.name} 身上有 ${n} 个负面状态，造成 ${n * op.per} 点奇迹伤害`);
-                        dealDamage(room, actor, t, n * op.per, 'miracle', log);
+                    let dmg = (op.base ?? 0) + n * op.per;
+                    if (op.cap > 0) dmg = Math.min(op.cap, dmg);
+                    if (dmg > 0) {
+                        log.push(`⚖️ ${t.name} 身上有 ${n} 个负面状态，造成 ${dmg} 点奇迹伤害`);
+                        dealDamage(room, actor, t, dmg, 'miracle', log);
                     } else log.push(`⚖️ ${t.name} 身上没有负面状态`);
                 }
                 break;
@@ -2008,421 +1865,16 @@ function resolveOps(room, actor, ops, log, depth = 0) {
     }
 }
 
-/* ---------------- 渲染 ---------------- */
-const btn = (text, show) => `<qqbot-cmd-input text="${text}" show="${show}"/>`;
-const row = (arr) => arr.join('');
-function stripTags(s) {
-    return s
-        .replace(/<qqbot-cmd-input[^>]*?show="([^"]*)"[^>]*?\/>/g, '[$1]')
-        .replace(/<qqbot-cmd-input[^>]*?\/>/g, '')
-        .replace(/\*\*/g, '');
-}
-const handText = (p) => {
-    const parts = Object.entries(p.hand).filter(([, n]) => n > 0)
-        .map(([id, n]) => `${CARDS[id]?.short ?? id}${n}`);
-    return parts.length ? parts.join(' ') : '无牌';
-};
-const statusText = (p) => (p.statuses ?? []).filter((s) => STATUS[s.key]).length
-    ? p.statuses.filter((s) => STATUS[s.key]).map((s) => `${STATUS[s.key].name}${s.stacks > 1 ? `×${s.stacks}` : ''}${s.turns > 0 ? `(${s.turns})` : ''}`).join(' ')
-    : '';
-
-/** 综合分：伤害 + 承伤×0.8 + 格挡×0.8 + 治疗×1.2（PvE 结算排行） */
-const rankScore = (s) => Math.round(
-    (s?.dealt ?? 0) * 1.0 + (s?.taken ?? 0) * 0.8 + (s?.blocked ?? 0) * 0.8 + (s?.healed ?? 0) * 1.2,
-);
-export function pveRanking(room) {
-    return room.players.map((p) => {
-        const s = p.stats ?? { dealt: 0, taken: 0, healed: 0, blocked: 0 };
-        return {
-            name: p.name,
-            alive: !!p.alive,
-            dealt: Math.round(s.dealt ?? 0),
-            taken: Math.round(s.taken ?? 0),
-            blocked: Math.round(s.blocked ?? 0),
-            healed: Math.round(s.healed ?? 0),
-            score: rankScore(s),
-        };
-    }).sort((a, b) => b.score - a.score || b.dealt - a.dealt);
-}
-
-function renderBoard(room, viewer) {
-    const L = [];
-    const cur = current(room);
-    const pve = room.mode === 'pve';
-    const map = pve ? PVE_MAP_BY_ID.get(room.pve?.mapId) ?? PVE_MAPS[0] : null;
-    if (room.phase === 'ended') {
-        if (pve) {
-            L.push(room.pve?.won ? '🏆 **通关！** 港口的潮水退了下去' : '💀 **全员倒下** 港口把你们留了下来');
-            const total = map?.stages.length ?? 3;
-            L.push(`地图：${map?.name ?? '港口'} · 打到第 ${Math.min((room.pve?.stageIndex ?? 0) + 1, total)}/${total} 战`);
-            L.push('**📊 结算排行**（综合 = 伤害 + 承伤×0.8 + 格挡×0.8 + 治疗×1.2）');
-            pveRanking(room).forEach((r, i) => {
-                L.push(`${i + 1}. **${r.name}**　伤害 ${r.dealt} · 承伤 ${r.taken} · 格挡 ${r.blocked} · 治疗 ${r.healed}　**综合 ${r.score}**`);
-            });
-            L.push(row([btn('/tarot create', '🃏 再来一局'), btn('/tarot pve', '🗺️ 再来一局 PvE')]));
-            return L.join('\n');
-        }
-        L.push(room.winner ? `🏆 **${room.winner} 获胜**` : '🤝 无人存活');
-        L.push(row([btn('/tarot create', '🃏 再来一局')]));
-        return L.join('\n');
-    }
-    L.push(`**第 ${room.round} 回合${room.phase === 'waiting' ? ' · 等待开局' : ` · 轮到 ${cur.name}`}**`);
-    if (pve) {
-        const total = map?.stages.length ?? 3;
-        const stage = Math.min((room.pve?.stageIndex ?? 0) + 1, total);
-        const awakened = room.pve?.awakened ?? [];
-        L.push(`🗺️ **${map?.name ?? '港口'} · 第 ${stage}/${total} 战**${awakened.length ? `　✨觉醒：${awakened.map((id) => MAJOR_BY_ID.get(id)?.name).join('、')}` : ''}`);
-    }
-    for (const p of room.players) {
-        const mark = !p.alive ? '✖' : (cur === p && room.phase !== 'waiting' ? '▶' : '·');
-        const ch = p.charId ? CHAR_BY_ID.get(p.charId).name : '';
-        L.push(`${mark} **${p.name}**${ch ? ` ${ch}` : ''} ${p.hp}/${p.maxHp} 🛡${p.shield}`);
-        L.push(`　${handText(p)}（${handTotal(p)}/${HAND_LIMIT}）${statusText(p) ? ` ｜ ${statusText(p)}` : ''}`);
-        if (p.beast) {
-            const b = p.beast;
-            L.push(`　🐺 猛兽 ${b.alive ? `${b.hp}/${b.maxHp}` : '已倒下'}（${b.atk}/${b.def}）${b.full ? ' · 完全体' : ''}`);
-        }
-        if (p.passive === 'mimic' && p.mimicChar) {
-            const mc = CHAR_BY_ID.get(p.mimicChar);
-            const kinds = [mc?.passive ? '被动' : null, mc?.skill ? '技能' : null].filter(Boolean).join('+');
-            L.push(`　🎭 模仿中：${mc?.name ?? p.mimicChar}${kinds ? `（${kinds}）` : ''}`);
-        }
-    }
-    // 敌人
-    const aliveFoes = (room.foes ?? []).filter((f) => f.alive);
-    for (const f of room.foes ?? []) {
-        const isTarget = f.alive && aliveFoes.indexOf(f) === clamp(room.pve?.target ?? 0, 0, Math.max(0, aliveFoes.length - 1));
-        L.push(`${f.alive ? (isTarget ? '🎯' : '·') : '✖'} 👹 **${f.name}** ${f.alive ? `${f.hp}/${f.maxHp}` : '已倒下'} 🛡${f.shield} ⚔${f.atk}/防${f.def}${f.dmgReduce ? ` 减伤${f.dmgReduce}` : ''}${f.isBoss ? ' · Boss' : ''}`);
-        if (f.alive) {
-            const it = foeIntent(room, f);
-            if (it) {
-                L.push(`　👁 下一招：${it.stunned ? '被晕眩，跳过下回合' : `${it.name}${it.desc ? `（${it.desc}）` : ''}${it.extra ? '　＋ 追加行动' : ''}`}`);
-            }
-            L.push(`　${statusText(f) || '无状态'}`);
-        }
-    }
-    if (pve && aliveFoes.length > 1) {
-        L.push('🎯 集火目标：' + row(aliveFoes.map((f, i) => btn(`/tarot target ${i + 1}`, `${i + 1}.${f.name}`))));
-    }
-    if (!pve && ['major', 'minor', 'choice', 'discard', 'suit'].includes(room.phase) && alivePlayers(room).length > 2 && viewer?.alive) {
-        const curTarget = foeOf(room, viewer);
-        const others = room.players.map((p, i) => ({ p, seat: i + 1 })).filter(({ p }) => p.alive && p !== viewer);
-        if (others.length > 1) {
-            L.push(`🎯 你的目标（当前：${curTarget?.name ?? '顺时针'}）：` + row(others.map(({ p, seat }) => btn(`/tarot target ${seat}`, `${seat}.${p.name}`))));
-        }
-    }
-    if (room.phase === 'waiting') {
-        const need = pve ? 1 : 2;
-        L.push(room.players.length < need ? `等其他人加入（${room.players.length}/${MAX_PLAYERS}）` : `${room.players.length} 人到齐，可以开始`);
-        if (room.players.length < MAX_PLAYERS) L.push(row([btn('/tarot join', '➕ 加入')]));
-        if (room.players.length >= need) L.push(row([btn('/tarot start', '🚀 开始')]));
-    }
-    if (room.phase === 'char') {
-        const waiting = pickOrder(room).find((p) => !p.charId);
-        L.push(waiting ? `轮到 **${waiting.name}** 选角色（后手优先）` : '等待选角色');
-        L.push(row([btn('/tarot char', '📋 选择角色')]));
-    }
-    if (room.phase === 'awaken') {
-        const options = room.pve?.options ?? [];
-        L.push('🏅 **觉醒：选一张塔罗牌**（所有人选完按票数决定，平票随机）');
-        for (let i = 0; i < options.length; i += 3) {
-            L.push(row(options.slice(i, i + 3).map((id) => btn(`/tarot awk ${id}`, MAJOR_BY_ID.get(id).name))));
-        }
-        const alive = alivePlayers(room);
-        const picked = alive.filter((p) => room.pve?.picks?.[p.openid] != null);
-        L.push(`已选择 ${picked.length}/${alive.length} 人`);
-        const waiting = alive.filter((p) => room.pve?.picks?.[p.openid] == null).map((p) => p.name);
-        if (waiting.length) L.push(`等待：${waiting.join('、')}`);
-    }
-    if (room.phase === 'major' && room.major) {
-        const c = majorView(room, room.major.id);
-        const hidden = room.hiddenFor === cur.openid;
-        if (hidden) {
-            L.push('🃏 **？？？**');
-            L.push('诡谲的命运遮蔽了你的视线，让你无法看清这张牌。');
-            if (has(cur, 'blind')) {
-                L.push(`👁 盲人的直觉：【${blindHintOf(room.major.id)}】`);
-            }
-        } else {
-            L.push(`🃏 **${c.name}**${c.awakened ? ' ✨觉醒' : ''}`);
-            L.push(`正位：${c.upText}`);
-            L.push(`逆位：${c.revText}`);
-        }
-        const bs = [btn('/tarot a', '▶ 正位'), btn('/tarot r', '◀ 逆位')];
-        if (CHAR_BY_ID.get(cur.charId)?.skill) bs.push(btn('/tarot skill', '✨ 技能'));
-        L.push(row(bs));
-        // 牌面里提到的特殊卡牌 / 状态 → 给可点击的词条按钮
-        if (!hidden) {
-            const text = `${c.upText}${c.revText}`;
-            const refs = [
-                ...Object.keys(CARDS).filter((k) => CARDS[k].kind === 'token' && text.includes(CARDS[k].name)),
-                ...Object.keys(STATUS).filter((k) => text.includes(STATUS[k].name)),
-            ];
-            if (refs.length) L.push(row(refs.map((k) => btn(`/tarot card ${k}`, (CARDS[k] ?? STATUS[k]).name))));
-        }
-        if (!hidden && has(cur, 'peek') && typeof cur.peekId === 'number') {
-            L.push(`🔮 你下一张会抽上来的塔罗牌是：**${MAJOR_BY_ID.get(cur.peekId).name}**`);
-        }
-        if (!hidden && room.teamPeek?.rows) L.push(`🔮 团队预视：${room.teamPeek.rows.join('　')}`);
-    }
-    if (room.phase === 'choice' && room.wheel) {
-        const times = room.wheel.times ?? 2;
-        const remain = times - (room.wheel.picks ?? 0);
-        const iAmBlindOwner = room.wheel.blind && room.wheel.ownerKey === viewer?.openid;
-        L.push(room.wheel.times ? '🎡✨ **觉醒·命运之轮**' : '🎡 **命运之轮**');
-        if (iAmBlindOwner) {
-            // 只有盲人自己看不到翻出的牌，其他人正常看；但盲人能感知每张牌的大致类型标签
-            L.push('🌫 迷雾遮蔽：你看不清翻出的是哪几张，只能凭直觉选');
-            L.push(`👁 直觉感知：${room.wheel.ids.map((id, k) => `${k + 1}.${blindHintOf(id)}`).join('　')}`);
-            L.push(`还要再选 ${remain} 次`);
-        } else {
-            L.push(room.wheel.ids.map((i, k) => `${k + 1}. ${MAJOR_BY_ID.get(i).name}`).join('　'));
-            if (room.wheel.blind) L.push(`🕶 盲人看不到这三张，他还要再选 ${remain} 次`);
-            if (room.wheel.times) L.push(`选中者效果触发 ${room.wheel.times} 次`);
-        }
-        L.push(`触发${room.wheel.side === 'up' ? '正位' : '逆位'}效果，选一张`);
-        L.push(row(room.wheel.ids.map((i, k) => btn(`/tarot pick ${k + 1}`, `选 ${k + 1}`))));
-    }
-    if (room.phase === 'target' && room.pick) {
-        const isMine = room.pick.ownerKey === viewer?.openid;
-        const purge = room.pick.kind === 'purge';
-        const give = room.pick.as ?? room.pick.cardId;
-        const effect = purge
-            ? (room.pick.purgeKind === 'buff' ? '清除这名敌人的所有增益' : '清除这名玩家的所有负面')
-            : give === 'wand' ? '给目标 3 点格挡' : give === 'cup' ? '给目标回复 2 点生命' : '指定这张牌的使用对象';
-        L.push(`🎯 **${purge ? (room.pick.side === 'enemy' ? '选择要净化的敌人' : '选择要净化的玩家') : '给谁用？'}**（${purge ? '太阳' : `${CARDS[room.pick.cardId]?.name ?? ''}${room.pick.as ? ` · 视为${CARDS[room.pick.as].name}` : ''}`} · ${effect}）`);
-        if (isMine) {
-            if (purge && room.pick.side === 'enemy') {
-                L.push(row(foesOf(room).map((f, i) => btn(`/tarot t ${i + 1}`, f.name))));
-            } else {
-                L.push(row(alivePlayers(room).map((p) => btn(`/tarot t ${room.players.indexOf(p) + 1}`, p.name))));
-            }
-            L.push(row([btn('/tarot t cancel', '✖ 取消')]));
-        } else L.push('等待对方选择目标…');
-    }
-    if (room.phase === 'suit' && room.pick) {
-        const isMine = room.pick.ownerKey === viewer?.openid;
-        L.push(`🎩 **魔术师·逆位：这张「${CARDS[room.pick.cardId]?.name ?? ''}」当什么用？**`);
-        if (isMine) {
-            L.push(row(BASIC_SUITS.map((s) => btn(`/tarot as ${s}`, CARDS[s].name))));
-            L.push(row([btn('/tarot as cancel', '✖ 取消')]));
-        } else L.push('等待对方选择…');
-    }
-    if (room.phase === 'discard' && room.pick) {
-        const isMine = room.pick.ownerKey === viewer?.openid;
-        const corrupt = room.pick.kind === 'corrupt';
-        const convert = room.pick.kind === 'convert';
-        const convMax = room.pick.cfg?.max ?? 6;
-        const convName = cardName(room.pick.cfg?.to ?? 'hope');
-        L.push(corrupt
-            ? '🖤 **选择一张手牌变成「绝望」**'
-            : convert
-                ? `✨ **选择至多 ${convMax} 张手牌转化为「${convName}」**（再次点击可继续加）`
-                : '🗂 **选择任意张手牌丢弃**（再次点击可继续加；也可以一张都不丢）');
-        if (isMine) {
-            const sel = room.pick.sel ?? {};
-            const selTotal = Object.values(sel).reduce((a, b) => a + b, 0);
-            const ids = Object.keys(cur.hand).filter((id) => (cur.hand[id] ?? 0) > 0);
-            if (!convert || selTotal < convMax) {
-                L.push(row(ids.map((id) => btn(`/tarot sel ${id}`, `${CARDS[id].name}×${cur.hand[id]}`))));
-            }
-            if (corrupt) {
-                L.push(row([btn('/tarot sel cancel', '✖ 取消')]));
-            } else {
-                const selText = Object.entries(sel).map(([id, n]) => `${CARDS[id].name}×${n}`).join('、') || '还没选';
-                L.push(`已选：${selText}${convert ? `（${selTotal}/${convMax}）` : ''}`);
-                L.push(row([btn('/tarot sel undo', '↩ 重置'), btn('/tarot sel done', convert ? '✅ 确认转化' : '✅ 确认丢弃')]));
-            }
-        } else L.push('等待对方选择…');
-    }
-    if (room.phase === 'minor') {
-        L.push(`**出牌阶段** ${cur.playedThisTurn}/${playLimit(room, cur)}`);
-        const ids = Object.keys(cur.hand).filter((id) => (cur.hand[id] ?? 0) > 0 && playable(id));
-        for (let i = 0; i < ids.length; i += 3) {
-            L.push(row(ids.slice(i, i + 3).map((id) => btn(`/tarot p ${id}`, `${CARDS[id].name}×${cur.hand[id]}`))));
-        }
-        const r2 = [];
-        const ch = CHAR_BY_ID.get(cur.charId);
-        // 模仿者按本回合模仿到的技能出按钮
-        const effSkill = cur.passive === 'mimic'
-            ? (cur.mimicChar ? CHAR_BY_ID.get(cur.mimicChar)?.skill : null)
-            : ch?.skill;
-        if (effSkill?.type === 'buy' && cur.skillCd === 0) {
-            r2.push(btn('/tarot skill', cur.trade ? `💰 交易 ${cur.trade.value}/3` : '💰 交易'));
-        }
-        if (effSkill?.type === 'breath' && cur.skillCd === 0) r2.push(btn('/tarot skill', '✨ 恶魔吐息'));
-        if (effSkill?.type === 'coin' && cur.skillCd === 0) r2.push(btn('/tarot skill', '🪙 抛硬币'));
-        if (effSkill?.type === 'transmute' && cur.skillCd === 0) r2.push(btn('/tarot skill', '⚗️ 炼成'));
-        if (effSkill?.type === 'taunt' && cur.skillCd === 0) r2.push(btn('/tarot skill', '🛡 嘲讽'));
-        if (effSkill?.type === 'mark' && cur.skillCd === 0) r2.push(btn('/tarot skill', '🎯 猎物标记'));
-        if (effSkill?.type === 'reroll' && cur.skillCd === 0) r2.push(btn('/tarot skill', '🎭 戏谑'));
-        if (effSkill?.type === 'bite' && cur.beast?.alive && cur.beast.full && cur.beast.skillCd === 0) {
-            r2.push(btn('/tarot skill', '🐺 撕咬'));
-        }
-        if (cur.devilDeals > 0 || cur.market) r2.push(btn('/tarot deal', `😈 交易×${cur.devilDeals}`));
-        r2.push(btn('/tarot done', '✅ 结束出牌'));
-        L.push(row(r2));
-        if (cur.cupConvert) {
-            const max = Math.min(cur.cupConvert.max, cur.hand.cup ?? 0);
-            const bs = [];
-            for (let i = 1; i <= Math.min(max, 4); i++) bs.push(btn(`/tarot pour ${i}`, `炼 ${i} 瓶`));
-            if (bs.length) { L.push('🧪 圣杯 → 化合物：'); L.push(row(bs)); }
-        }
-        if (cur.trade) L.push(`💰 交易进度 ${cur.trade.value}/3（星币算 2 点）`);
-    }
-    L.push(row([btn('/tarot status', '📊 面板'), btn('/tarot help', '❓ 玩法'), btn('/tarot card', '📖 词条'), btn('/tarot giveup', '🏳 认输')]));
-    return L.join('\n');
-}
-
-/** 选角色：只显示名字，点一下直接选 */
-function renderCharPick() {
-    const L = ['**选择角色**（点名字直接选）'];
-    const names = SELECTABLE_CHARS.map((c) => btn(`/tarot char ${c.id}`, c.name));
-    for (let i = 0; i < names.length; i += 4) L.push(row(names.slice(i, i + 4)));
-    L.push(row([btn('/tarot info', '📖 角色信息')]));
-    return L.join('\n');
-}
-
-/** 角色信息：分页看技能说明。天使 / 堕落天使 / 恶魔先占位，场上出现后才公开能力 */
-const EXTRA_CHARS = ['angel', 'fallen', 'devil'];
-function charInfoList(room) {
-    const extra = EXTRA_CHARS
-        .map((id) => CHAR_BY_ID.get(id))
-        .filter(Boolean)
-        .map((c) => ({ ...c, revealed: !!room && room.players.some((p) => p.charId === c.id) }));
-    return [...SELECTABLE_CHARS.map((c) => ({ ...c, revealed: true })), ...extra];
-}
-function renderCharInfo(room, page) {
-    const all = charInfoList(room);
-    const total = Math.ceil(all.length / CHAR_PAGE_SIZE);
-    const p = clamp(page, 1, total);
-    const list = all.slice((p - 1) * CHAR_PAGE_SIZE, p * CHAR_PAGE_SIZE);
-    const L = [`**📖 角色信息 ${p}/${total}**`];
-    for (const c of list) {
-        L.push(`**${c.name}** ${c.atk}/${c.def}/${c.hp}`);
-        L.push(c.revealed ? `　${c.desc}` : '　？？？（有玩家变身为该形态后才会公开能力）');
-    }
-    const nav = [];
-    if (p > 1) nav.push(btn(`/tarot info p${p - 1}`, '⬅️ 上一页'));
-    if (p < total) nav.push(btn(`/tarot info p${p + 1}`, '➡️ 下一页'));
-    if (nav.length) L.push(row(nav));
-    L.push(row([btn('/tarot char', '⬅️ 返回选角色')]));
-    return L.join('\n');
-}
-
-function renderCodex(rawId) {
-    if (rawId) {
-        const sKey = STATUS_KEY.get(String(rawId).toLowerCase());
-        const id = resolveCard(rawId) ?? sKey ?? rawId;
-        const meta = CARDS[id] ?? STATUS[id] ?? CARDS[rawId] ?? STATUS[rawId];
-        if (meta) return [`**${meta.name}**`, meta.text, row([btn('/tarot card', '⬅️ 返回词条')])].join('\n');
-        const mid = /^\d+$/.test(String(rawId).trim()) ? Number(rawId) : resolveMajorIdByName(rawId);
-        const major = mid != null ? MAJOR_BY_ID.get(mid) : null;
-        if (major) {
-            return [
-                `🃏 **${String(major.id).padStart(2, '0')} · ${major.name}**（${blindHintOf(major.id)}）`,
-                `正位：${major.upText}`,
-                `逆位：${major.revText}`,
-                row([btn('/tarot card', '⬅️ 返回词条')]),
-            ].join('\n');
-        }
-        return '没有这个词条或大阿卡纳';
-    }
-    const tokenIds = Object.keys(CARDS).filter((k) => CARDS[k].kind === 'token');
-    const L = ['**📖 词条**（点一下看说明）', '**特殊卡牌**'];
-    for (let i = 0; i < tokenIds.length; i += 4) {
-        L.push(row(tokenIds.slice(i, i + 4).map((k) => btn(`/tarot card ${k}`, CARDS[k].name))));
-    }
-    const groups = [
-        ['正面状态', Object.keys(STATUS).filter((k) => STATUS[k].kind === 'buff')],
-        ['负面状态', Object.keys(STATUS).filter((k) => STATUS[k].kind === 'debuff')],
-    ];
-    for (const [title, ids] of groups) {
-        L.push(`**${title}**`);
-        for (let i = 0; i < ids.length; i += 4) {
-            L.push(row(ids.slice(i, i + 4).map((k) => btn(`/tarot card ${k}`, STATUS[k].name))));
-        }
-    }
-    return L.join('\n');
-}
-
-/* ---- 面板：行商交易 / 恶魔交易 / 圣女 ---- */
-function renderTrade(me) {
-    const v = me.trade?.value ?? 0;
-    const L = ['**💰 行商交易**', `已凑 **${v}/3** 点价值（星币算 2 点），凑够就换一把手枪`];
-    const bs = ['sword', 'cup', 'coin', 'wand']
-        .filter((id) => (me.hand[id] ?? 0) > 0)
-        .map((id) => btn(`/tarot skill ${id}`, `${CARDS[id].name}×${me.hand[id]}`));
-    if (bs.length) L.push(row(bs));
-    else L.push('你手上没有可用于交易的基础卡牌');
-    return L.join('\n');
-}
-function renderMarket(me) {
-    const slots = me.market?.slots ?? [];
-    const L = ['**😈 恶魔交易**', '选一张兑换，兑换完或主动离开'];
-    slots.forEach((x, i) => {
-        L.push(`${i + 1}. ${cardName(x.card)} — **${x.cost}** 点生命${x.sold ? '（已兑换）' : ''}`);
-    });
-    const bs = slots.map((x, i) => (x.sold ? null : btn(`/tarot deal ${i + 1}`, `买 ${i + 1}`))).filter(Boolean);
-    if (bs.length) L.push(row(bs));
-    L.push(row([btn('/tarot deal exit', '🚪 离开交易')]));
-    return L.join('\n');
-}
-function renderDivineCard(me) {
-    const used = (me?.usedMajors ?? []).map((id) => MAJOR_BY_ID.get(id)).filter(Boolean);
-    if (!used.length) return '本场战斗中你还没有使用过塔罗牌，无法发动神启';
-    const L = ['**✨ 圣女：从本场战斗你用过的塔罗牌中选一张**'];
-    for (let i = 0; i < used.length; i += 5) {
-        L.push(row(used.slice(i, i + 5).map((c) => btn(`/tarot skill ${c.id}`, c.name))));
-    }
-    return L.join('\n');
-}
-function renderDivineSide(room, id) {
-    const c = majorView(room, id) ?? MAJOR_BY_ID.get(id);
-    return [
-        `**✨ ${c.name}${c.awakened ? '·觉醒' : ''}**`,
-        `正位：${c.upText}`,
-        `逆位：${c.revText}`,
-        row([btn('/tarot skill u', '▶ 正位'), btn('/tarot skill r', '◀ 逆位')]),
-        row([btn('/tarot skill reset', '⬅️ 重选牌')]),
-    ].join('\n');
-}
-
-/* ---- 指令面板（QQ 官方 /v2/panels） ---- */
-const PANEL_FILE = path.join(ROOT, 'panels.json');
-/** 面板元素：name ≤14 字符，desc ≤30 字符，最多 20 项。
- *  只挂一个总入口——开局后所有操作都是游戏内按钮。 */
-export const PANEL_ITEMS = [
-    { type: 'command', name: '/tarot', desc: '塔罗对战：开局 / 查看战况' },
-];
-function loadPanels() {
-    try { return JSON.parse(fs.readFileSync(PANEL_FILE, 'utf8')); } catch { return {}; }
-}
-function savePanels(v) {
-    try {
-        fs.mkdirSync(ROOT, { recursive: true });
-        fs.writeFileSync(PANEL_FILE, JSON.stringify(v, null, 2));
-    } catch { /* ignore */ }
-}
-/** 创建或更新 c2c / group 两个场景的指令面板 */
-async function syncPanels(bot) {
-    const ids = loadPanels();
-    const token = await qqAccessToken(bot);
-    const out = [];
-    for (const scope of ['c2c', 'group']) {
-        const panel = { items: PANEL_ITEMS, remark: 'tarot game commands' };
-        if (ids[scope]) {
-            const r = await apiRequest(bot, token, 'PUT', `/v2/panels/${ids[scope]}`, { panel });
-            out.push(`♻️ ${scope}: 已更新（v${r?.version ?? '?'}）`);
-        } else {
-            const r = await apiRequest(bot, token, 'POST', '/v2/panels', { scope, target_type: 'all', panel });
-            ids[scope] = r.panel_id;
-            out.push(`✅ ${scope}: 已创建 ${r.panel_id}`);
-        }
-    }
-    savePanels(ids);
-    return out;
-}
+/* ---------------- 渲染（委托给 tarot-render.js） ---------------- */
+const {
+    renderBoard, renderCharPick, renderCharInfo, renderCodex,
+    renderTrade, renderMarket, renderDivineCard, renderDivineSide,
+    renderHelp, renderWelcome,
+} = createRenderer({
+    current, alivePlayers, foesOf, foeOf, playLimit, foeIntent,
+    majorView, pickOrder, has, handTotal, playable,
+    STATUS_KEY, resolveCard, resolveMajorIdByName,
+});
 
 /* ---------------- 主处理 ---------------- */
 function newPlayer(openid, name) {
@@ -2438,6 +1890,7 @@ function newPlayer(openid, name) {
         doubleAttack: false, gamblerCurse: false, revived: false,
         holyUses: {},
         usedMajors: [],
+        relics: [],
         // PvE 结算面板：造成的伤害 / 承受的伤害 / 格挡吸收与护盾 / 治疗量
         stats: { dealt: 0, taken: 0, blocked: 0, healed: 0 },
     };
@@ -2509,77 +1962,6 @@ function pickOrder(room) {
     const order = [];
     for (let k = 0; k < n; k++) order.push(room.players[(room.turnIndex + k) % n]);
     return order.reverse();
-}
-
-/** /tarot help 规则说明 */
-function renderHelp(room) {
-    const pve = room?.mode === 'pve';
-    if (pve) {
-        return [
-            '**📖 塔罗对战 · PvE（港口）**',
-            '',
-            '**目标**：1~4 人合作，先打两个小怪，再打 Boss；全员倒下就算失败',
-            '· 跨战斗只保留血量与角色进度（状态、星币累计、格挡与技能 CD 每战重置；恶魔交易获得的牌保留）；每打完一个小怪，所有人投票觉醒一张塔罗牌（票数最多者生效，平票随机）',
-            '· 觉醒后，之后抽到那张塔罗牌就是「觉醒牌」，正逆位都用觉醒效果，且开战会保底洗入牌堆前半段',
-            '· 怪物血量、攻击与 Boss 回复/格挡均随人数缩放',
-            '',
-            '**和 PvP 不同的地方**',
-            '· 自动攻击默认打敌人；怪物行动在所有人行动完之后',
-            '· 🏺 圣杯 / 🪄 权杖打出后可以选队友',
-            '· 部分大牌改了效果：魔术师逆（小牌当任意小牌）、女祭司逆（脆弱）、皇后逆（空手牌位伤害）、恋人逆（真实伤害）、战车正（晕眩）、战车逆（四次判定）、塔正（弃一半手牌打伤害）、星星逆（感受绝望）、月亮正（攻击 25% 失手）、月亮逆（团队预视）、审判正（负面状态数伤害）',
-            '· 圣骑士「嘲讽」（PvE CD2 / 10 盾，按存活队友数每名 -10% 减伤，最高 -30%）、刺客「猎物标记」（PvE CD2）',
-            '',
-            '**结算**：通关/失败后按「伤害 + 承伤×0.8 + 格挡×0.8 + 治疗×1.2」综合排名',
-            '',
-            '牌面/状态细节：`/tarot card`；角色：`/tarot info`',
-            row([btn('/tarot card', '📖 词条'), btn('/tarot info', '📖 角色'), btn('/tarot status', '📊 战况')]),
-        ].join('\n');
-    }
-    return [
-        '**📖 塔罗对战 · 玩法说明**',
-        '',
-        '**目标**：2~4 人混战，最后活着的人获胜',
-        '',
-        '**每回合流程**',
-        '1. 回合开始：格挡减半 → 抽 2 张小牌 → 抽 1 张大牌并公开',
-        '2. 选这张大牌的「正位」或「逆位」效果触发',
-        '3. 出牌阶段：打出手牌（基础 2 张）',
-        '4. 自动攻击：默认对**下一顺位的玩家**（3~4 人可用 `/tarot target <座位>` 切换目标）造成 攻击力+加伤−格挡−防御 的物理伤害',
-        '5. 轮到下一位（出牌数用尽会自动攻击，不用手动确认）',
-        '',
-        '**抽牌概率**：宝剑 1/3、权杖 1/3、圣杯 1/6、星币 1/6',
-        '',
-        '**小牌效果**',
-        '🗡 宝剑：本次攻击伤害 +3（可叠加）',
-        '🏺 圣杯：回复 2 点生命',
-        '🪙 星币：即时奇迹伤害，每使用两张单张伤害 +2；连续每 2 个自己回合未打出则加成 -1（不低于 1 点）',
-        '🪄 权杖：获得 3 点格挡',
-        '　一次打多张：`/tarot p sword 3`',
-        '',
-        '**伤害分两类**',
-        '· 物理＝自动攻击：吃格挡、吃防御、可能被闪避',
-        '· 奇迹＝星币/大牌直伤等：只吃格挡，**无视防御**',
-        '',
-        '**格挡**：先吸收伤害再扣减，剩余保留；自己回合开始时减半',
-        '**手牌上限 16**：获得时超出部分丢弃，每丢一张扣 1 点生命',
-        '**选角色**：后手先选，越靠后越先选',
-        '',
-        '**PvE 冒险**：`/tarot pve` 开一局「港口」合作战（2~4 人，可加人机）',
-        '',
-        '更多：`/tarot card` 查特殊卡牌与状态，`/tarot info` 查角色技能',
-        row([btn('/tarot card', '📖 词条'), btn('/tarot info', '📖 角色'), btn('/tarot create', '🃏 开局'), btn('/tarot pve', '🗺️ PvE')]),
-    ].join('\n');
-}
-
-/** 没有对局时的 /tarot 入口面板 */
-function renderWelcome() {
-    return [
-        '**🃏 塔罗对战**（2~4 人）',
-        '开局后所有操作都会出按钮，点着玩就行',
-        row([btn('/tarot create', '🃏 创建房间'), btn('/tarot join', '➕ 加入房间')]),
-        row([btn('/tarot pve', '🗺️ PvE 冒险（港口）')]),
-        row([btn('/tarot help', '❓ 玩法说明'), btn('/tarot card', '📖 词条'), btn('/tarot info', '📖 角色')]),
-    ].join('\n');
 }
 
 async function handle(cmdCtx, config, logger) {
@@ -3020,12 +2402,13 @@ async function handle(cmdCtx, config, logger) {
                 const cid = resolveCard(a1);
                 if (!cid) return '没有这种牌';
                 if ((me.hand[cid] ?? 0) <= 0) return `你手上没有${CARDS[cid].name}`;
+                const feelCount = room.pick.feelCount ?? 1;
                 takeCard(me, cid, 1);
                 addCard(room, me, 'despair', 1, log);
-                addCard(room, me, 'despairFeel', 1, log);
+                addCard(room, me, 'despairFeel', feelCount, log);
                 room.pick = null;
                 room.phase = 'minor';
-                log.push(`🖤 ${me.name} 把一张${CARDS[cid].name}变成了「绝望」，并获得 1 张「感受绝望」`);
+                log.push(`🖤 ${me.name} 把一张${CARDS[cid].name}变成了「绝望」，并获得 ${feelCount} 张「感受绝望」`);
                 saveRooms(rooms);
                 return compose(log, room, me);
             }

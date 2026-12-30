@@ -98,8 +98,9 @@ async function run() {
     ok(meta.selectable?.length === 16, '16 个可选角色（含 demo 圣胎；恶魔/天使/堕落天使不可选）');
     ok(Object.keys(meta.cards ?? {}).length === 19, '卡牌表完整（5 基础 + 10 特殊 + 4 直觉）');
     ok(Object.keys(meta.statuses ?? {}).length >= 13, '状态表完整');
-    ok((meta.maps ?? []).length === 1 && meta.maps[0].stages.length === 3, 'PvE 地图：港口 3 个阶段');
-    ok((meta.awakenable ?? []).length === 7, '7 张可觉醒塔罗牌');
+    ok((meta.maps ?? []).length === 2 && meta.maps.every((m) => m.stages.length === 3),
+        'PvE 地图：港口与失时钟楼（各 3 个阶段）');
+    ok((meta.awakenable ?? []).length === 14, '14 张可觉醒塔罗牌');
     const arcanaRoots = [path.join(here, 'arcana'), path.join(here, '..', 'arcana')];
     const hasArcana = (slug) => arcanaRoots.some((dir) =>
         fs.existsSync(path.join(dir, 'med', `${slug}.webp`)) || fs.existsSync(path.join(dir, `${slug}.webp`)));
@@ -498,6 +499,71 @@ async function pveSuite() {
     const again = await api('/api/restart', { code, token: tok });
     ok(again.status === 200 && again.state?.mode === 'pve' && again.state?.map?.id === 'harbor',
         '重开还是港口 PvE');
+
+    section('PvE：失时钟楼（双怪 + 4 选 1 觉醒）');
+    const ct = await api('/api/solo', { name: '钟表匠', mode: 'pve', map: 'clocktower', difficulty: 'normal', bots: 2 });
+    ok(ct.status === 200 && ct.state?.mode === 'pve' && ct.state?.map?.id === 'clocktower', '失时钟楼单人+人机建房成功');
+    const ctCode = ct.code;
+    const ctTok = ct.token;
+    for (let i = 0; i < 60; i++) {
+        const g = await stateOf(ctCode, ctTok);
+        if (g.phase !== 'char') break;
+        if (g.charStage?.isMyPick) await act(ctCode, ctTok, ['char', 'paladin']);
+        else await sleep(20);
+    }
+    const ctStart = await stateOf(ctCode, ctTok);
+    ok(ctStart.foes?.length === 2 && ctStart.foes[0].id === 'bellguard' && ctStart.foes[1].id === 'tuner',
+        '失时钟楼第 1 战生成双怪（青铜钟卫 + 发条调音师）');
+    // 切换集火目标到 2 号怪
+    const sw = await act(ctCode, ctTok, ['target', '2']);
+    ok(sw.status === 200 && sw.state?.pve?.target === 1, '网页端可切换集火目标到第 2 只怪');
+    let ctAwkFour = null;
+    let ctEnded = false;
+    for (let step = 0; step < 15000; step++) {
+        const g = await stateOf(ctCode, ctTok);
+        if (!g) break;
+        if (g.phase === 'ended') { ctEnded = true; break; }
+        if (g.phase === 'awaken') {
+            if (ctAwkFour == null) ctAwkFour = g.awaken?.options?.length ?? 0;
+            if (g.awaken?.isMine) await act(ctCode, ctTok, ['awk', String(g.awaken.options[0].id)]);
+            await sleep(20);
+            continue;
+        }
+        if (g.pick?.isMine) {
+            if (g.phase === 'target') {
+                const seat = g.pick.kind === 'purge' && g.pick.side === 'enemy'
+                    ? (g.pick.options?.[0]?.seat ?? 1) : g.you.seat;
+                await act(ctCode, ctTok, ['t', String(seat)]);
+            } else if (g.phase === 'suit') {
+                await act(ctCode, ctTok, ['as', 'sword']);
+            } else if (g.pick.kind === 'corrupt') {
+                const myHand = g.players[g.you.seat - 1]?.hand ?? {};
+                const card = Object.keys(myHand).find((id) => (myHand[id] ?? 0) > 0);
+                await act(ctCode, ctTok, card ? ['sel', card, '1'] : ['sel', 'cancel']);
+            } else {
+                await act(ctCode, ctTok, ['sel', 'done']);
+            }
+            continue;
+        }
+        if (g.currentSeat === g.you?.seat) {
+            if (g.phase === 'major') await act(ctCode, ctTok, ['a']);
+            else if (g.phase === 'choice') await act(ctCode, ctTok, ['pick', '1']);
+            else if (g.phase === 'minor') {
+                const info = g.turnInfo ?? { played: 0, limit: 0 };
+                const me = g.players[g.you.seat - 1];
+                const pickCard = Object.entries(me.hand)
+                    .find(([id, n]) => n > 0 && !meta.cards[id]?.unplayable);
+                if (info.played < info.limit && pickCard) await act(ctCode, ctTok, ['p', pickCard[0], '1']);
+                else await act(ctCode, ctTok, ['done']);
+            }
+            continue;
+        }
+        await sleep(15);
+    }
+    ok(ctEnded, '失时钟楼整局跑到结束（无卡死）');
+    ok(ctAwkFour === null || ctAwkFour === 4, `觉醒投票固定 4 张候选（本次 ${ctAwkFour ?? '未触发'}）`);
+    const ctAgain = await api('/api/restart', { code: ctCode, token: ctTok });
+    ok(ctAgain.status === 200 && ctAgain.state?.map?.id === 'clocktower', '失时钟楼重开后保留地图选择');
 
     section('PvE：多人机 / 房间');
     const r = await api('/api/create', { name: '码头工头', mode: 'pve', map: 'harbor' });

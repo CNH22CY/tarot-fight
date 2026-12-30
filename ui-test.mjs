@@ -669,6 +669,50 @@ const pveRenderStates = [];
     const homePveHelp = openModal({ type: 'help', mode: 'pve' });
     ok(homePveHelp.includes('PvE 玩法说明') && homePveHelp.includes('港口'), '首页未进房间时打开 PvE 规则弹窗不报错');
     vm.runInContext('closeModal();', ctx);
+
+    // 首页 PvE 地图切换（港口 / 失时钟楼）
+    vm.runInContext('S.homeMode = "pve"; S.pveMap = "clocktower"; renderHome();', ctx);
+    const ctHome = readApp();
+    ok(ctHome.includes('data-act="home-map"') && ctHome.includes('失时钟楼') && ctHome.includes('钟卫与调音师')
+        && ctHome.includes('永停主宰·司时巨钟'), '首页 PvE 模式展示双地图选择器与失时钟楼阶段');
+
+    // 失时钟楼多怪同场 & Boss 蓄力/破招意图渲染
+    const multiSt = JSON.parse(JSON.stringify(s3));
+    multiSt.map = { id: 'clocktower', name: '失时钟楼', subtitle: '', desc: '', stages: [] };
+    multiSt.pve = { ...multiSt.pve, mapId: 'clocktower', mapName: '失时钟楼', target: 0 };
+    multiSt.foes = [
+        {
+            i: 0, id: 'clockboss', name: '永停主宰·司时巨钟', title: '摆锤', desc: '', isBoss: true, kind: 'boss',
+            hp: 150, maxHp: 170, atk: 8, def: 2, dmgReduce: 1, shield: 18, alive: true, phase: 0,
+            intent: { name: '⚠️ 午夜钟鸣', desc: '击破当前 18 点格挡可打断！', phase: 0, stunned: false, extra: false, charging: true },
+            statuses: [{ key: 'clockCharge', name: '⚠️ 零点蓄力', kind: 'buff', text: '', stacks: 1, turns: 0 }],
+        },
+        {
+            i: 1, id: 'riftgear', name: '裂隙发条', title: '助推齿轮', desc: '', isBoss: false, kind: 'minion',
+            hp: 26, maxHp: 26, atk: 2, def: 0, dmgReduce: 0, shield: 0, alive: true, phase: 0,
+            intent: { name: '注入动能', desc: '叠加速', phase: 0, stunned: false, extra: false },
+            statuses: [],
+        },
+    ];
+    pveRenderStates.push(multiSt);
+    const multiHtml = renderState(multiSt);
+    ok(multiHtml.includes('data-act="focus-foe"') && multiHtml.includes('裂隙发条')
+        && multiHtml.includes('intent-item boss charging') && multiHtml.includes('午夜钟鸣'),
+        '双怪同场渲染集火切换与 Boss 蓄力破招高亮意图');
+
+    const brokenSt = JSON.parse(JSON.stringify(multiSt));
+    brokenSt.foes[0].shield = 0;
+    brokenSt.foes[0].intent = { name: '💥 齿轮卡死', desc: '蓄力格挡已被击破！', phase: 0, stunned: false, extra: false, broken: true };
+    const brokenHtml = renderState(brokenSt);
+    ok(brokenHtml.includes('intent-item boss broken') && brokenHtml.includes('齿轮卡死'),
+        '击破蓄力格挡后意图高亮切换为「齿轮卡死」');
+
+    // 觉醒星星逆位：2 张感受绝望文案
+    const corrupt2St = JSON.parse(JSON.stringify(s3));
+    corrupt2St.phase = 'discard';
+    corrupt2St.pick = { kind: 'corrupt', isMine: true, feelCount: 2 };
+    ok(renderState(corrupt2St).includes('获得 2 张「感受绝望」'), '觉醒星星逆位提示获得 2 张感受绝望');
+
     renderState(s3);
 }
 
@@ -687,7 +731,7 @@ const handled = new Set(['modal-close', 'create', 'join', 'spectate', 'copy-code
     'pick-count', 'tile', 'holy', 'toggle-players', 'toggle-hand',
     'pve-create', 'pve-solo', 'awaken', 'target', 'target-cancel', 'suit', 'suit-cancel',
     'sel-card', 'sel-dec', 'sel-all', 'sel-done', 'sel-undo', 'sel-cancel', 'focus-foe', 'focus-pvp',
-    'home-mode', 'pve-info', 'menu', 'inspect-player', 'inspect-foe', 'reload']);
+    'home-mode', 'home-map', 'pve-info', 'menu', 'inspect-player', 'inspect-foe', 'reload']);
 const unknown = [...acts].filter((a) => !handled.has(a));
 ok(unknown.length === 0, '所有按钮都有处理函数', unknown.join(', '));
 
