@@ -23,6 +23,7 @@ import * as reg from './rooms.js';
 import {
     BOT_NAME, LEVELS, botTokenOf, isBotToken, initBot, scheduleBot, forgetBot, primeBotChars,
 } from './bot.js';
+import { setupTutorialRoom, onTutorialAfterAction } from './tutorial.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -37,7 +38,7 @@ const MAX_ROOMS = Math.max(10, Number(process.env.MAX_ROOMS || 200));
 
 /** 允许从网页端触发的引擎子命令（建房/加入走独立 API） */
 const ALLOWED = new Set(['a', 'r', 'p', 'done', 'pick', 'skill', 'deal', 'pour', 'char', 'start', 'giveup',
-    'awk', 't', 'target', 'as', 'sel']);
+    'awk', 't', 'target', 'ally', 'as', 'sel']);
 
 const MIME = {
     '.html': 'text/html; charset=utf-8',
@@ -374,11 +375,20 @@ async function applyEngineAction(code, token, args) {
 
     const text = await runEngineLocked({ token, name: me.name, code, args });
     const { log: logText, notice } = splitResult(text);
+    let tutNote = null;
+    if (readRoom(code)?.tutorial) {
+        await withRoomLock(() => {
+            patchRoom(code, (r) => {
+                tutNote = onTutorialAfterAction(r);
+            });
+        });
+    }
 
     reg.touch(code);
     reg.bump(code);
     touchRoom(code);
     if (logText) broadcastLog(code, reg.pushLog(code, logText));
+    if (tutNote) broadcastLog(code, reg.pushLog(code, [tutNote]));
     // 「开始游戏」的随机先后手是公共信息，也进战报
     if (args[0] === 'start' && notice) broadcastLog(code, reg.pushLog(code, notice.split('\n')[0]));
     if (DEV) log(`行动 ${code} ${args.join(' ')} @${me.name}`);
@@ -497,6 +507,59 @@ async function apiSolo(req, res) {
     });
 }
 
+/** 互动新手教学局：建房 + 选好角色 + 铺设固定教学局面，直接开打 */
+async function apiTutorial(req, res) {
+    if (!checkCreateRate(req)) return json(res, 429, { error: '创建房间过于频繁，请稍后再试' });
+    if (!(await ensureRoomCapacity())) return json(res, 503, { error: '当前房间数量已达上限，请稍后再试' });
+    const body = await readBody(req);
+    const name = cleanName(body.name) || '新晋占卜者';
+    const mode = String(body.mode ?? 'pvp').toLowerCase() === 'pve' ? 'pve' : 'pvp';
+
+    const code = reg.newCode((c) => !!readRoom(c));
+    const token = reg.newToken();
+    const botToken = botTokenOf();
+    const botName = mode === 'pve' ? '教学队友' : '教学木偶';
+    reg.entry(code);
+
+    await withRoomLock(async () => {
+        await runEngine({ token, name, code, args: ['create', ...(mode === 'pve' ? ['pve', 'clocktower'] : [])] });
+        await runEngine({ token: botToken, name: botName, code, args: ['join'] });
+        await runEngine({ token, name, code, args: ['start'] });
+        // 跳过手动选人，按后手先选顺序自动选好教学角色，再用剧本铺设局面
+        const rStart = readRoom(code);
+        const order = [];
+        for (let k = 0; k < rStart.players.length; k++) {
+            order.push(rStart.players[(rStart.turnIndex + k) % rStart.players.length]);
+        }
+        order.reverse();
+        const charFor = (p) => (mode === 'pve'
+            ? (p.openid === token ? 'paladin' : 'clown')
+            : (p.openid === token ? 'clown' : 'archaeologist'));
+        for (const p of order) {
+            await runEngine({ token: p.openid, name: p.name, code, args: ['char', charFor(p)] });
+        }
+        patchRoom(code, (r) => {
+            r.botLevel = 'normal';
+            setupTutorialRoom(r, mode);
+        });
+    });
+
+    const intro = mode === 'pve'
+        ? '🎓 欢迎来到 PvE 合作教学！按上方金色引导条一步步操作即可掌握核心玩法。'
+        : '🎓 欢迎来到 PvP 对战教学！按上方金色引导条一步步操作即可掌握核心玩法。';
+    broadcastLog(code, reg.pushLog(code, [intro]));
+    reg.bump(code);
+    touchRoom(code);
+    await broadcast(code);
+    log(`新手教学 ${code} · ${name} · ${mode.toUpperCase()}`);
+    json(res, 200, {
+        code, token, name,
+        rev: reg.revOf(code),
+        state: await buildState(code, token),
+        log: reg.history(code),
+    });
+}
+
 
 async function apiRestart(req, res) {
     const body = await readBody(req);
@@ -547,6 +610,12 @@ async function apiLeave(req, res) {
         if (!room) return { noop: true };
         const me = room.players.find((p) => p.openid === token);
         if (!me) return { noop: true };
+        if (room.tutorial) {
+            forgetBot(code);
+            dropRoom(code);
+            lastTouch.delete(code);
+            return { ok: true, name: me.name, gone: true };
+        }
         if (room.phase !== 'waiting') {
             return { status: 400, error: '游戏已经开始了，想退出请点「认输」' };
         }
@@ -709,6 +778,7 @@ const server = http.createServer(async (req, res) => {
             if (method === 'POST' && p === '/api/kick') return await apiKick(req, res);
             if (method === 'POST' && p === '/api/bot') return await apiAddBot(req, res);
             if (method === 'POST' && p === '/api/solo') return await apiSolo(req, res);
+            if (method === 'POST' && p === '/api/tutorial') return await apiTutorial(req, res);
             return json(res, 404, { error: '未知接口' });
         }
 

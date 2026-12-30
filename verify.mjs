@@ -577,6 +577,128 @@ async function pveSuite() {
     ok((await api('/api/bot', { code: r.code, token: r.token, difficulty: 'hard' })).status === 400,
         '人机满 3 个后拒绝');
 
+    section('新手互动教学局（PvP & PvE 完整流程）');
+    // 1. PvP 互动教学
+    const tp = await api('/api/tutorial', { name: '新学员', mode: 'pvp' });
+    ok(tp.status === 200 && tp.state?.mode === 'pvp' && tp.state?.tutorial?.mode === 'pvp'
+        && tp.state?.tutorial?.step === 1 && tp.state?.major?.id === 1,
+        'PvP 互动教学建房直接进入第 1 步（魔术师大牌）');
+    const tp1 = await act(tp.code, tp.token, ['a']); // 魔术师正位：四花色各 +1
+    ok(tp1.status === 200 && tp1.state?.phase === 'minor' && tp1.state?.tutorial?.step === 2,
+        'PvP 教学第 1 步完成 → 推进到第 2 步（星币出牌）');
+    const tp2 = await act(tp.code, tp.token, ['p', 'coin', '2']); // 连出 2 张星币，自动攻击结束回合
+    ok(tp2.status === 200, 'PvP 教学连出 2 张星币');
+    // 等教学木偶完成回合（节制 +8 格挡 + 权杖 +3 格挡）
+    let tpR2 = null;
+    for (let i = 0; i < 60; i++) {
+        const g = await stateOf(tp.code, tp.token);
+        if (g.round >= 2 && g.phase === 'major' && g.currentSeat === 1) { tpR2 = g; break; }
+        await sleep(20);
+    }
+    ok(!!tpR2 && tpR2.major?.id === 11 && tpR2.players[1].shield > 0 && tpR2.tutorial?.step === 4,
+        'PvP 教学第 2 回合抽到正义且对手带有格挡（进入第 4 步破盾教学）');
+    const tp4 = await act(tp.code, tp.token, ['r']); // 正义逆位清盾挂罪孽
+    ok(tp4.status === 200 && tp4.state?.players?.[1]?.shield === 0 && tp4.state?.tutorial?.step === 5,
+        'PvP 教学正义逆位清空对手格挡并进入第 5 步');
+    await act(tp.code, tp.token, ['skill']); // 小丑戏谑 +1 出牌（上限 3）
+    await act(tp.code, tp.token, ['p', 'coin', '1']); // 成长后星币 3+1(罪孽)=4 伤
+    await act(tp.code, tp.token, ['p', 'sword', '2']); // 2 剑自动攻击 8 伤，斩杀剩余 7 血
+    const tpEnd = await stateOf(tp.code, tp.token);
+    ok(tpEnd.phase === 'ended' && tpEnd.tutorial?.done === true,
+        'PvP 互动教学顺利通关并展示完成状态');
+    const tpLeave = await api('/api/leave', { code: tp.code, token: tp.token });
+    ok(tpLeave.status === 200, '教学局结束后可干净退出并销毁房间');
+
+    // 2. PvE 互动教学（双怪切集火 → 单体晕 → 圣骑士嘲讽技能 → 切队友支援并连出圣杯 → 跨回合不回退 → 觉醒投票 → Boss 破招直通结局）
+    const te = await api('/api/tutorial', { name: '冒险新手', mode: 'pve' });
+    ok(te.status === 200 && te.state?.mode === 'pve' && te.state?.tutorial?.mode === 'pve'
+        && te.state?.tutorial?.step === 1 && te.state?.tutorial?.total === 7 && te.state?.foes?.length === 2,
+        'PvE 互动教学建房直接进入双怪第 1 步（共 7 步）');
+    const logLenBeforeTarget = te.log?.length ?? 0;
+    const te1 = await act(te.code, te.token, ['target', '2']);
+    ok(te1.status === 200 && te1.state?.pve?.target === 1 && te1.state?.tutorial?.step === 2,
+        'PvE 教学点击 2 号怪切集火 → 推进到第 2 步');
+    const stAfterTarget = await api(`/api/state?code=${te.code}&token=${te.token}`);
+    ok((stAfterTarget.log?.length ?? 0) === logLenBeforeTarget,
+        '切换集火目标不往战报刷屏');
+    const te2 = await act(te.code, te.token, ['a']); // 战车正位：只晕 2 号怪！
+    ok(te2.status === 200
+        && !te2.state.foes[0].statuses.some((s) => s.key === 'stun')
+        && te2.state.foes[1].statuses.some((s) => s.key === 'stun')
+        && te2.state.tutorial?.step === 3 && te2.state.tutorial?.highlight === 'skill',
+        'PvE 教学战车正位仅晕眩 2 号怪并推进到第 3 步（技能嘲讽引导）');
+    // 提前乱点队友又点回自己，不应跳过第 4 步的切换支援目标任务
+    await act(te.code, te.token, ['ally', '2']);
+    await act(te.code, te.token, ['ally', '1']);
+    const te3 = await act(te.code, te.token, ['skill']); // 圣骑士主动技「嘲讽」
+    ok(te3.status === 200 && te3.state?.players?.[0]?.shield >= 10
+        && te3.state?.tutorial?.step === 4 && te3.state?.tutorial?.highlight === 'ally-2',
+        'PvE 教学提前切过队友又切回自己不会跳过第 4 步，放完「嘲讽」后仍引导切换支援目标');
+    const te4 = await act(te.code, te.token, ['ally', '2']);
+    ok(te4.status === 200 && te4.state?.players?.[0]?.allySeat === 2 && te4.state?.tutorial?.step === 5,
+        'PvE 教学切换支援目标到队友 → 推进到第 5 步（给队友回血）');
+    const hpBefore = te4.state.players[1].hp;
+    const te5 = await act(te.code, te.token, ['p', 'cup', '2']); // 连出 2 张圣杯直接奶队友，不弹选人
+    ok(te5.status === 200 && te5.state?.players?.[1]?.hp === hpBefore + 4,
+        `PvE 教学连出 2 张圣杯直接给队友回 4 血（${hpBefore} → ${te5.state?.players?.[1]?.hp}）`);
+    // 跑完第 1 战 → 觉醒投票 → 教学 Boss 蓄力破招 → 通关（并验证步骤单调不回退 & 仅 1 次觉醒）
+    let awakenCount = 0;
+    let inAwaken = false;
+    let regressed = false;
+    let maxStep = 5;
+    let sawBossCharge = false;
+    let sawBossBroken = false;
+    let bossSummoned = false;
+    let teEnded = false;
+    for (let step = 0; step < 300; step++) {
+        const g = await stateOf(te.code, te.token);
+        if (!g) break;
+        const curTutStep = g.tutorial?.step ?? maxStep;
+        if (curTutStep < maxStep) regressed = true;
+        if (curTutStep > maxStep) maxStep = curTutStep;
+        if (g.phase === 'ended') { teEnded = true; break; }
+        if (g.phase === 'awaken') {
+            if (!inAwaken) { awakenCount++; inAwaken = true; }
+            if (g.awaken?.isMine) await act(te.code, te.token, ['awk', String(g.awaken.options[0].id)]);
+            await sleep(20);
+            continue;
+        }
+        inAwaken = false;
+        if (g.pve?.stageIndex === 2) {
+            if ((g.foes ?? []).length > 1) bossSummoned = true;
+            if (g.foes?.[0]?.intent?.charging) sawBossCharge = true;
+            if (g.foes?.[0]?.intent?.broken) sawBossBroken = true;
+        }
+        if (g.currentSeat === 1) {
+            if (g.phase === 'major') {
+                await act(te.code, te.token, [g.pve?.stageIndex === 2 ? 'r' : 'a']);
+            } else if (g.phase === 'minor') {
+                const me = g.players[0];
+                const info = g.turnInfo ?? { played: 0, limit: 0 };
+                if (info.played < info.limit && (me.hand.coin ?? 0) > 0) await act(te.code, te.token, ['p', 'coin', '1']);
+                else if (info.played < info.limit && (me.hand.sword ?? 0) > 0) await act(te.code, te.token, ['p', 'sword', '1']);
+                else await act(te.code, te.token, ['done']);
+            } else if (g.phase === 'choice') {
+                await act(te.code, te.token, ['pick', '1']);
+            } else if (g.phase === 'discard') {
+                await act(te.code, te.token, ['sel', 'done']);
+            } else if (g.phase === 'target') {
+                await act(te.code, te.token, ['t', '1']);
+            } else if (g.phase === 'suit') {
+                await act(te.code, te.token, ['as', 'coin']);
+            }
+            continue;
+        }
+        await sleep(20);
+    }
+    const teEnd = await stateOf(te.code, te.token);
+    ok(!regressed, 'PvE 教学步骤严格单调前进，下回合抽新大牌绝不回退到旧步骤');
+    ok(awakenCount === 1, `PvE 教学仅触发 1 次觉醒投票（实际 ${awakenCount} 次）`);
+    ok(!bossSummoned, '教学 Boss 不召唤额外小怪，击败 Boss 立刻结束');
+    ok(sawBossCharge && sawBossBroken, 'PvE 教学演示了司时巨钟蓄力并成功破盾触发齿轮卡死');
+    ok(teEnded && teEnd.pve?.won && teEnd.tutorial?.done === true, 'PvE 互动教学顺利通关');
+    await api('/api/leave', { code: te.code, token: te.token });
+
     section('安全与静态优化回归');
     // 1. 畸形请求路径与非法的 Host 头不会导致服务器崩溃
     const badReq = await new Promise((resolve) => {

@@ -453,6 +453,17 @@ function homeHTML() {
       </div>
     </div>
 
+    <div class="panel home-card tutorial-card">
+      <div class="tut-home-text">
+        <h2>🎓 新手互动教学</h2>
+        <p>固定牌序手把手演练，1 分钟亲自上手基础操作与进阶机制。</p>
+      </div>
+      <div class="tut-home-btns">
+        <button class="btn primary" data-act="tutorial-pvp">🃏 PvP 互动教学</button>
+        <button class="btn primary" data-act="tutorial-pve">🗺️ PvE 互动教学</button>
+      </div>
+    </div>
+
     <div class="home-foot">
       <div class="home-links">
         <button class="link-btn" data-act="majors">🃏 22张大牌图鉴</button>
@@ -626,6 +637,7 @@ function render() {
         patchSlot('slot-topbar', topbarHTML(st), 'topbar');
         patchSlot('slot-intent', intentHTML(st), 'intent');
         patchSlot('slot-players-bar', playersBarHTML(st, unitCount, showPlayers), 'playersBar');
+        patchSlot('slot-tutorial', tutorialHTML(st), 'tutorial');
 
         const playersEl = $('#slot-players');
         if (playersEl) patchPlayersDOM(playersEl, st, deltas);
@@ -654,6 +666,7 @@ function render() {
         const topHtml = topbarHTML(st);
         const intentHtml = intentHTML(st);
         const barHtml = playersBarHTML(st, unitCount, showPlayers);
+        const tutHtml = tutorialHTML(st);
         const stageHtml = stageHTML(st, { justDrew });
         const handHtml = hMode === 'none' ? '' : handbarHTML(st, hMode === 'collapsed');
         const specs = buildUnitSpecs(st);
@@ -668,12 +681,13 @@ function render() {
       <div id="slot-players-bar" class="slot-contents">${barHtml}</div>
       <div class="players" id="slot-players">${specs.map((s) => s.html).join('')}</div>
     </div>
+    <div id="slot-tutorial" class="slot-contents">${tutHtml}</div>
     <section class="stage" id="slot-stage">${stageHtml}</section>
     <div id="slot-handbar" class="slot-contents">${handHtml}</div>
   </div>
 </div>`;
 
-        S.slots = { topbar: topHtml, intent: intentHtml, playersBar: barHtml, stage: stageHtml, handbar: handHtml };
+        S.slots = { topbar: topHtml, intent: intentHtml, playersBar: barHtml, tutorial: tutHtml, stage: stageHtml, handbar: handHtml };
         S.unitCache.clear();
         for (const s of specs) {
             S.unitCache.set(s.key, { head: s.headHtml, nums: s.numsHtml, body: s.bodyHtml });
@@ -804,8 +818,9 @@ function topbarHTML(st) {
     const unread = S.unreadLog > 0 ? `<i class="unread-dot" id="log-unread">${Math.min(S.unreadLog, 99)}</i>` : '';
     return `
 <header class="topbar">
-  <div class="brand">${pve ? '🗺️' : '🃏'} <span class="brand-text">塔罗对战</span><small>${pve ? 'PVE' : 'ONLINE'}</small></div>
-  ${pve ? `<div class="pill stage">${esc(pve.mapName)} <b>${Math.min(pve.stageIndex + 1, pve.stageTotal)}</b>/${pve.stageTotal}</div>` : ''}
+  <div class="brand">${pve ? '🗺️' : '🃏'} <span class="brand-text">塔罗对战</span><small>${st.tutorial ? 'TUTORIAL' : (pve ? 'PVE' : 'ONLINE')}</small></div>
+  ${st.tutorial ? `<div class="pill tut-pill">🎓 教学 ${st.tutorial.step}/${st.tutorial.total}</div>` : ''}
+  ${pve && !st.tutorial ? `<div class="pill stage">${esc(pve.mapName)} <b>${Math.min(pve.stageIndex + 1, pve.stageTotal)}</b>/${pve.stageTotal}</div>` : ''}
   <div class="pill round-pill"><span class="round-full">第 ${st.round} 回合</span><span class="round-short">R${st.round}</span></div>
   <div class="pill turn ${myTurn ? 'mine' : ''}">${esc(turnText)}</div>
   <div class="room-pill pill only-wide">房间 <b>${esc(st.code)}</b>
@@ -872,9 +887,13 @@ function playerSpec(p, st) {
     const isTarget = tSeat != null;
     const you = youOf(st);
     const pvpActive = st.mode !== 'pve' && !['waiting', 'char', 'ended'].includes(st.phase);
+    const pveActive = st.mode === 'pve' && !['waiting', 'char', 'ended'].includes(st.phase);
     const aliveCount = (st.players ?? []).filter((x) => x.alive).length;
     const isMyPvpTarget = pvpActive && !!you?.alive && !p.isYou && p.alive && you.targetSeat === p.seat;
     const canPvpTarget = pvpActive && aliveCount > 2 && !!you?.alive && !p.isYou && p.alive && !isTarget;
+    const canAllyTarget = pveActive && aliveCount > 1 && !!you?.alive && p.alive && !isTarget;
+    const isMyAllyTarget = canAllyTarget && (you.allySeat ?? you.seat) === p.seat;
+    const tutHl = st.tutorial?.highlight === `ally-${p.seat}`;
     const cls = [
         'player',
         'clickable',
@@ -882,27 +901,31 @@ function playerSpec(p, st) {
         p.isYou ? 'you' : '',
         p.alive ? '' : 'dead',
         isMyPvpTarget ? 'focused' : '',
+        isMyAllyTarget ? 'ally-focused' : '',
         isTarget ? 'pick-target' : '',
+        tutHl ? 'tut-hl' : '',
     ].filter(Boolean).join(' ');
     const statuses = p.statuses.map(statusChipHTML).join('');
     const beast = p.beast ? `
     <div class="pet-row">🐺 猛兽 ${p.beast.alive ? `${p.beast.hp}/${p.beast.maxHp} · 攻${p.beast.atk}/防${p.beast.def}` : '已倒下'}${p.beast.full ? ' · 完全体' : ''}</div>` : '';
     const mimic = p.mimicChar ? `<div class="mimic-row">🎭 模仿中：${esc(p.mimicChar.name)}</div>` : '';
-    // 房主可以移出其他人：等待阶段释放座位，对局中直接出局
-    const canKick = !!st.you?.isHost && !p.isYou && st.phase !== 'ended' && p.alive && !isTarget;
+    // 房主可以移出其他人：等待阶段释放座位，对局中直接出局（教学局不显示移出）
+    const canKick = !st.tutorial && !!st.you?.isHost && !p.isYou && st.phase !== 'ended' && p.alive && !isTarget;
     const hpPct = `${Math.max(0, Math.min(100, p.hp / Math.max(1, p.maxHp) * 100))}%`;
     const hpCls = hpClass(p);
 
     const headHtml = `
     <span class="p-seat">P${p.seat}</span>
     <span class="p-name" title="${esc(p.name)}">${p.isBot ? '🤖 ' : ''}${esc(p.name)}</span>
-    ${p.isBot ? `<span class="p-you-tag p-bot-tag">人机 · ${LEVEL_LABEL[st.botLevel] ?? '普通'}</span>` : ''}
+    ${p.isBot ? `<span class="p-you-tag p-bot-tag">${st.tutorial ? '教学' : `人机 · ${LEVEL_LABEL[st.botLevel] ?? '普通'}`}</span>` : ''}
     ${p.isYou ? '<span class="p-you-tag">你</span>' : ''}
-    ${p.isHost ? '<span class="p-host">房主</span>' : ''}
+    ${p.isHost && !st.tutorial ? '<span class="p-host">房主</span>' : ''}
     ${isMyPvpTarget ? '<span class="p-you-tag pvp-target-tag">🎯 目标</span>' : ''}
+    ${isMyAllyTarget ? '<span class="p-you-tag ally-target-tag">✚ 支援</span>' : ''}
     ${isTarget ? '<span class="pick-badge">🎯 选择</span>' : (p.isPicking ? '<span class="p-you-tag">选角色</span>' : (p.isCurrent ? '<span class="p-you-tag">行动中</span>' : ''))}
     <span class="p-char">${esc(p.charName ?? '未选')}</span>
     ${canPvpTarget && !isMyPvpTarget ? `<button type="button" class="target-lock-btn" data-act="focus-pvp" data-seat="${p.seat}" title="切换攻击目标为 ${esc(p.name)}">🎯</button>` : ''}
+    ${canAllyTarget ? `<button type="button" class="info-btn" data-act="inspect-player" data-seat="${p.seat}" title="查看玩家详情" aria-label="查看玩家详情">ℹ</button>` : ''}
     ${canKick ? `<button class="kick-btn" data-act="kick" data-seat="${p.seat}" title="把 ${esc(p.name)} 移出房间">✕</button>` : ''}`;
     const numsHtml = `
     <span><b>${p.hp}</b>/${p.maxHp}</span>
@@ -917,7 +940,7 @@ function playerSpec(p, st) {
     <span>⚔ ${p.stats?.dealt ?? 0}</span><span>🩸 ${p.stats?.taken ?? 0}</span><span>🛡 ${p.stats?.blocked ?? 0}</span><span>✚ ${p.stats?.healed ?? 0}</span></div>` : ''}
   ${p.alive ? '' : '<div class="dim" style="margin-top:4px">已出局</div>'}`;
 
-    const act = isTarget ? 'target' : 'inspect-player';
+    const act = isTarget ? 'target' : (canAllyTarget ? 'focus-ally' : 'inspect-player');
     const seatVal = isTarget ? tSeat : p.seat;
     const html = `
 <article class="${cls}" data-unit-key="p-${p.seat}" data-act="${act}" data-seat="${seatVal}">
@@ -950,18 +973,36 @@ function intentHTML(st) {
 </div>`;
 }
 
+/** 互动新手教学引导条（放在玩家区与舞台之间，实时随状态推进） */
+function tutorialHTML(st) {
+    const t = st?.tutorial;
+    if (!t) return '';
+    return `
+<div class="tut-banner ${t.done ? 'done' : ''}">
+  <div class="tut-head">
+    <span class="tut-step">🎓 ${t.mode === 'pve' ? 'PvE' : 'PvP'} 教学 ${t.step}/${t.total}</span>
+    <b class="tut-title">${esc(t.title)}</b>
+    <button type="button" class="btn ghost xs tut-exit" data-act="tutorial-exit">退出教学</button>
+  </div>
+  <p class="tut-body">${esc(t.body)}</p>
+  <div class="tut-action">${esc(t.action)}</div>
+</div>`;
+}
+
 /** PvE 怪物卡 */
 function foeSpec(f, st) {
     const aliveFoes = (st.foes ?? []).filter((x) => x.alive);
     const multiFoe = aliveFoes.length > 1;
     const tSeat = targetSeatForFoe(f, st);
     const isTarget = tSeat != null;
+    const tutHl = st.tutorial?.highlight === `foe-${f.i}`;
     const cls = [
         'player', 'foe', 'clickable',
         f.alive ? '' : 'dead',
         f.isBoss ? 'boss' : '',
         f.alive && st.pve?.target === f.i ? 'focused' : '',
         isTarget ? 'pick-target' : '',
+        tutHl ? 'tut-hl' : '',
     ].filter(Boolean).join(' ');
     const statuses = (f.statuses ?? []).map(statusChipHTML).join('');
     const act = isTarget ? 'target' : (multiFoe && f.alive ? 'focus-foe' : 'inspect-foe');
@@ -1148,12 +1189,13 @@ function majorHTML(st, opts) {
 function majorActions(st, myTurn) {
     const sk = skillInfo(st);
     const dis = myTurn ? '' : 'disabled';
+    const hl = myTurn ? st.tutorial?.highlight : null;
     return `
 <div class="stage-actions">
-  <button class="btn primary big" data-act="side" data-side="up" ${dis}>▶ 正位</button>
-  <button class="btn primary big" data-act="side" data-side="rev" ${dis}>◀ 逆位</button>
+  <button class="btn primary big ${hl === 'side-up' ? 'tut-hl' : ''}" data-act="side" data-side="up" ${dis}>▶ 正位</button>
+  <button class="btn primary big ${hl === 'side-rev' ? 'tut-hl' : ''}" data-act="side" data-side="rev" ${dis}>◀ 逆位</button>
   ${sk && sk.phaseOk
-            ? `<button class="btn big" data-act="skill" ${myTurn && sk.ready ? '' : 'disabled'}>${esc(sk.label)}</button>` : ''}
+            ? `<button class="btn big ${hl === 'skill' ? 'tut-hl' : ''}" data-act="skill" ${myTurn && sk.ready ? '' : 'disabled'}>${esc(sk.label)}</button>` : ''}
 </div>
 ${myTurn ? '<p class="dim" style="text-align:center">选一个方向触发这张大牌</p>'
             : `<p class="dim" style="text-align:center">等待 ${esc(st.currentName)} 选择…</p>`}`;
@@ -1201,10 +1243,11 @@ function awakenHTML(st) {
         (voters[p.cardId] ??= []).push(p.seat === st.you?.seat ? `${p.name}（你）` : p.name);
     }
     const maxVotes = Math.max(0, ...Object.values(voters).map((x) => x.length));
+    const tutAwk = st.tutorial?.highlight === 'awaken' && a.isMine;
     const opts = a.options.map((o) => {
         const mine = a.myPick?.cardId === o.id;
         const names = voters[o.id] ?? [];
-        return `<button class="awaken-card ${mine ? 'on' : ''} ${names.length && names.length === maxVotes ? 'leading' : ''}"
+        return `<button class="awaken-card ${mine ? 'on' : ''} ${names.length && names.length === maxVotes ? 'leading' : ''} ${tutAwk ? 'tut-hl' : ''}"
       data-act="awaken" data-id="${o.id}" ${a.isMine ? '' : 'disabled'}>
       <span class="ac-name">${esc(o.name)}${names.length ? `<span class="ac-count">${names.length} 票</span>` : ''}</span>
       <span class="ac-line up"><b>正位</b>${esc(o.upText)}</span>
@@ -1367,7 +1410,7 @@ function minorHTML(st) {
     <div class="muted">出牌阶段</div>
     <div class="big-num">${info.played}<small> / ${info.limit}</small></div>
     <p class="muted">点下方手牌打出 · 出牌数用尽会自动攻击${pve ? '敌人' : ''}</p>
-    ${pve ? '<p class="dim">🏺 圣杯 / 🪄 权杖 打出后可以选队友；点怪物卡可以切换集火目标</p>' : ''}
+    ${pve ? '<p class="dim">🏺 圣杯 / 🪄 权杖 默认给自己，点玩家卡切换支援目标；点怪物卡切换集火目标；点 ℹ 看详情</p>' : ''}
     ${multiPvp ? '<p class="dim">🎯 3~4 人混战：点其他玩家卡片上的 🎯 可切换攻击目标（默认顺时针）</p>' : ''}
     ${myTurn ? '' : `<p class="dim">等待 ${esc(st.currentName)} 行动…</p>`}
   </div>
@@ -1418,8 +1461,14 @@ function endHTML(st) {
   </div>
   <p class="dim">综合分 = 伤害 + 承伤×0.8 + 格挡×0.8 + 治疗×1.2</p>
   <div class="stage-actions">
-    <button class="btn primary big" data-act="restart" ${you ? '' : 'disabled'}>🔄 再来一局</button>
-    <button class="btn ghost" data-act="leave">🚪 离开</button>
+    ${st.tutorial ? `
+      <button class="btn primary big" data-act="tutorial-${st.tutorial.mode === 'pve' ? 'pvp' : 'pve'}">🎓 体验 ${st.tutorial.mode === 'pve' ? 'PvP' : 'PvE'} 教学</button>
+      <button class="btn" data-act="tutorial-${st.tutorial.mode}">🔄 再练一次</button>
+      <button class="btn ghost" data-act="tutorial-exit">🏠 返回首页</button>
+    ` : `
+      <button class="btn primary big" data-act="restart" ${you ? '' : 'disabled'}>🔄 再来一局</button>
+      <button class="btn ghost" data-act="leave">🚪 离开</button>
+    `}
   </div>
 </div>`;
     }
@@ -1431,10 +1480,16 @@ function endHTML(st) {
   <h2>${win ? `${esc(win)} 获胜` : '无人存活'}</h2>
   <p class="muted">第 ${st.round} 回合结束${you && you.name === win ? ' · 你笑到了最后' : ''}</p>
   <div class="stage-actions">
-    <button class="btn primary big" data-act="restart" ${you ? '' : 'disabled'}>🔄 再来一局</button>
-    <button class="btn ghost" data-act="leave">🚪 离开</button>
+    ${st.tutorial ? `
+      <button class="btn primary big" data-act="tutorial-${st.tutorial.mode === 'pve' ? 'pvp' : 'pve'}">🎓 体验 ${st.tutorial.mode === 'pve' ? 'PvP' : 'PvE'} 教学</button>
+      <button class="btn" data-act="tutorial-${st.tutorial.mode}">🔄 再练一次</button>
+      <button class="btn ghost" data-act="tutorial-exit">🏠 返回首页</button>
+    ` : `
+      <button class="btn primary big" data-act="restart" ${you ? '' : 'disabled'}>🔄 再来一局</button>
+      <button class="btn ghost" data-act="leave">🚪 离开</button>
+    `}
   </div>
-  <p class="dim">同一批人、同一个房间码，直接开新局</p>
+  ${st.tutorial ? '' : '<p class="dim">同一批人、同一个房间码，直接开新局</p>'}
 </div>`;
 }
 
@@ -1454,15 +1509,25 @@ function handbarHTML(st, collapsed = false) {
         : '<div class="empty-hand">手牌空了 · 结束出牌吧</div>';
 
     const limitCls = info ? (played >= limit ? 'full' : 'live') : '';
+    const tutHl = myTurn ? st.tutorial?.highlight : null;
     // 大牌阶段的技能按钮已经在舞台「正/逆位」旁显示，底部只在出牌阶段显示，避免重复
     const sk = st.phase === 'minor' ? skillInfo(st) : null;
-    const skillBtn = sk ? `<button class="btn" data-act="skill" ${sk.ready ? '' : 'disabled'}>${esc(sk.label)}</button>` : '';
+    const skillBtn = sk ? `<button class="btn ${tutHl === 'skill' && sk.ready ? 'tut-hl' : ''}" data-act="skill" ${sk.ready ? '' : 'disabled'}>${esc(sk.label)}</button>` : '';
     const hasDeal = !!(st.priv?.market || (st.priv?.devilDeals ?? 0) > 0);
     const dealBtn = hasDeal
         ? `<button class="btn" data-act="deal-open">😈 恶魔交易${st.priv?.devilDeals ? ` ×${st.priv.devilDeals}` : ''}</button>` : '';
     const doneBtn = st.phase === 'minor'
-        ? `<button class="btn primary" data-act="done" ${myTurn ? '' : 'disabled'}>✅ 结束出牌</button>` : '';
+        ? `<button class="btn primary ${tutHl === 'done' ? 'tut-hl' : ''}" data-act="done" ${myTurn ? '' : 'disabled'}>✅ 结束出牌</button>` : '';
     const hasActions = !!(skillBtn || dealBtn || doneBtn);
+    const aliveAllies = (st.players ?? []).filter((x) => x.alive);
+    const allyTgt = st.mode === 'pve' && aliveAllies.length > 1 && you.alive
+        ? (aliveAllies.find((x) => x.seat === (you.allySeat ?? you.seat)) ?? you)
+        : null;
+    const allyBar = allyTgt ? `
+  <div class="ally-bar ${allyTgt.isYou ? '' : 'other'}">
+    <span>✚ 圣杯 / 权杖目标：<b>${allyTgt.isYou ? '自己' : `P${allyTgt.seat} ${esc(allyTgt.name)}`}</b></span>
+    ${allyTgt.isYou ? '<span class="dim">点队友卡片可切换支援目标</span>' : `<button type="button" class="btn ghost xs" data-act="focus-ally" data-seat="${you.seat}">切回自己</button>`}
+  </div>` : '';
 
     const pour = st.priv?.cupConvert
         ? `<div class="pour-row">🧪 圣杯 → 化合物
@@ -1490,6 +1555,7 @@ function handbarHTML(st, collapsed = false) {
     ${info && st.phase === 'minor' ? `<span class="limit ${limitCls}">出牌 ${played}/${limit}</span>` : ''}
     <button class="collapse-btn hand-toggle" data-act="toggle-hand" aria-expanded="${collapsed ? 'false' : 'true'}">${collapsed ? '展开 ▴' : '收起 ▾'}</button>
   </div>
+  ${allyBar}
   <div class="hand">${tiles}</div>
   ${pour}
   ${hasActions ? `<div class="actions">
@@ -1508,7 +1574,8 @@ function tileHTML(id, n, st, myTurn) {
     const info = st.turnInfo;
     const outOfPlays = info && info.played >= info.limit;
     const locked = unplayable || (outOfPlays && !noCost);
-    const cls = ['tile', noCost ? 'free' : '', locked ? 'locked' : ''].filter(Boolean).join(' ');
+    const tutHl = myTurn && !locked && st.tutorial?.highlight === `tile-${id}`;
+    const cls = ['tile', noCost ? 'free' : '', locked ? 'locked' : '', tutHl ? 'tut-hl' : ''].filter(Boolean).join(' ');
     return `<button class="${cls}" data-act="tile" data-card="${id}" ${myTurn ? '' : 'disabled'}
       title="${esc(c.name)}：${esc(cardText(id))}">
     <span class="t-icon">${ICON[id] ?? '•'}</span>
@@ -1710,16 +1777,16 @@ function helpModal(m) {
   <div class="modal-row"><div class="mr-main">
     <div class="mr-title">阶段</div>
     <div class="mr-desc">
-      每个阶段只有一只怪物，怪物会在所有玩家行动完之后行动，下一招会显示在「敌人意图」那一行。<br>
-      跨战斗只保留血量和角色进度（状态、星币累计、技能 CD 每战重置）；每打完一只小怪，所有人投票觉醒一张塔罗牌（票数最多者生效，平票随机）。<br>
-      觉醒后，之后抽到那张塔罗牌就是「觉醒牌」；Boss 血量 35% 以下会每回合追加一次行动。
+      部分关卡会有双怪协同，怪物会在所有玩家行动完之后行动，下一招会显示在「敌人意图」那一行。<br>
+      跨战斗只保留血量和角色进度（状态、星币累计、技能 CD 每战重置）；每打完一小关，所有人投票觉醒一张塔罗牌（票数最多者生效，平票随机）。<br>
+      觉醒后，之后抽到那张塔罗牌就是「觉醒牌」；Boss 残血会进入强化阶段（如铁锚巨像追加行动、司时巨钟召唤与暴走加速）。
     </div>
   </div></div>
   <div class="modal-row"><div class="mr-main">
     <div class="mr-title">和 PvP 不同的规则</div>
     <div class="mr-desc">
-      · 自动攻击打敌人；点怪物卡可以切换集火目标<br>
-      · 🏺 圣杯 / 🪄 权杖 打出后可以选队友<br>
+      · 自动攻击打当前集火敌人；点怪物卡可切换集火目标，点卡片右上角 ℹ 查看详情<br>
+      · 🏺 圣杯 / 🪄 权杖 默认给自己，点玩家卡切换「✚ 支援」目标（新回合自动重置回自己），支持一次连出多张<br>
       · 魔术师逆位：本回合所有小牌可以当任意小牌用（出牌时选）<br>
       · 魔术师逆 / 女祭司逆 / 皇后逆 / 恋人逆 / 战车正逆 / 塔正 / 星星逆 / 月亮正逆 / 太阳正逆 / 审判正 都改了效果（太阳正位选队友清负面、逆位选敌人清增益；星星逆位把一张手牌变成「绝望」并获得 1 张「感受绝望」）<br>
       · 每场战斗重置手牌；Boss 会塞「浸水的货单」（只占手牌位、无法打出、拆不掉），还会用「涤罪潮」移除各 1 层普通增益并回血（觉醒专属增益不会被清除）<br>
@@ -2112,6 +2179,9 @@ function inspectPlayerModal(m) {
     const canPvpTarget = st.mode !== 'pve' && !['waiting', 'char', 'ended'].includes(st.phase)
         && !!you?.alive && !p.isYou && p.alive && (st.players ?? []).filter((x) => x.alive).length > 2;
     const isMyPvpTarget = canPvpTarget && you.targetSeat === p.seat;
+    const canAllyTarget = st.mode === 'pve' && !['waiting', 'char', 'ended'].includes(st.phase)
+        && !!you?.alive && p.alive && (st.players ?? []).filter((x) => x.alive).length > 1;
+    const isMyAllyTarget = canAllyTarget && (you.allySeat ?? you.seat) === p.seat;
     return `
 <h2>P${p.seat} · ${p.isBot ? '🤖 ' : ''}${esc(p.name)}${p.isYou ? '（你）' : ''}</h2>${closeBtn}
 <p class="sub">${p.alive ? (p.isCurrent ? '当前行动中' : '存活') : '已出局'}${p.isHost ? ' · 房主' : ''}${p.isBot ? ` · 人机（${LEVEL_LABEL[st.botLevel] ?? '普通'}）` : ''}</p>
@@ -2153,9 +2223,11 @@ ${handEntries.length ? `<div class="inspect-hand">
   </div>`).join('')}
 </div>` : '<p class="dim">当前无手牌</p>'}
 ${st.mode === 'pve' ? `<p class="dim" style="margin-top:12px">本局贡献：伤害 ${p.stats?.dealt ?? 0} · 承伤 ${p.stats?.taken ?? 0} · 格挡 ${p.stats?.blocked ?? 0} · 治疗 ${p.stats?.healed ?? 0}</p>` : ''}
-${canPvpTarget || canKick ? `<div class="stage-actions" style="margin-top:14px">
+${canPvpTarget || canAllyTarget || canKick ? `<div class="stage-actions" style="margin-top:14px">
   ${canPvpTarget && !isMyPvpTarget ? `<button class="btn primary" data-act="focus-pvp" data-seat="${p.seat}">🎯 设为攻击目标</button>` : ''}
   ${isMyPvpTarget ? '<span class="dim">🎯 当前已是你的攻击目标</span>' : ''}
+  ${canAllyTarget && !isMyAllyTarget ? `<button class="btn primary" data-act="focus-ally" data-seat="${p.seat}">✚ 设为圣杯/权杖支援目标</button>` : ''}
+  ${isMyAllyTarget ? '<span class="dim">✚ 当前已是你的圣杯/权杖支援目标</span>' : ''}
   ${canKick ? `<button class="btn danger" data-act="kick" data-seat="${p.seat}">移出该玩家</button>` : ''}
 </div>` : ''}`;
 }
@@ -2352,6 +2424,19 @@ async function doSpectate() {
         const r = await postJSON('/api/join', { code, name: S.name || '观众' });
         if (r.error) return toast(r.error, true);
         await attach(code, r.spectator ? '' : r.token, r.state, null);
+    });
+}
+
+/** 启动互动新手教学局（PvP / PvE） */
+async function doTutorial(mode) {
+    await withBusy(async () => {
+        const name = ($('#nick')?.value ?? S.name).trim() || '新晋占卜者';
+        S.name = name;
+        closeModal();
+        const r = await postJSON('/api/tutorial', { name, mode });
+        if (r.error) return toast(r.error, true);
+        await attach(r.code, r.token, r.state, r.log);
+        toast(`🎓 已进入 ${mode === 'pve' ? 'PvE' : 'PvP'} 互动教学局`);
     });
 }
 
@@ -2601,6 +2686,15 @@ document.addEventListener('click', async (ev) => {
             await send(['target', String(el.dataset.seat)]);
             return;
         }
+        case 'focus-ally': {
+            if (S.state?.mode !== 'pve' || S.state?.phase === 'ended') return;
+            if (S.ui.modal?.type === 'inspect-player') closeModal();
+            await send(['ally', String(el.dataset.seat)]);
+            return;
+        }
+        case 'tutorial-pvp': await doTutorial('pvp'); return;
+        case 'tutorial-pve': await doTutorial('pve'); return;
+        case 'tutorial-exit': await doLeave(); return;
         case 'add-bot': await doAddBot(); return;
         case 'level': doLevel(el); return;
         case 'join': await doJoin(); return;
@@ -2747,9 +2841,7 @@ document.addEventListener('click', async (ev) => {
             const remain = c.noPlayCost ? n : info.limit - info.played;
             if (!c.noPlayCost && remain <= 0) return toast('本回合出牌数用完了', true);
             const max = Math.min(n, remain, 8);
-            // PvE 的圣杯 / 权杖接下来还要选队友，别再弹「打几张」的浮层，直接打 1 张
-            const needsTarget = st.mode === 'pve' && ['cup', 'wand'].includes(id) && st.players.filter((p) => p.alive).length > 1;
-            if (max <= 1 || needsTarget) { await send(['p', id, '1']); return; }
+            if (max <= 1) { await send(['p', id, '1']); return; }
             const r = el.getBoundingClientRect();
             S.ui.picker = { cardId: id, max, x: r.left + r.width / 2, y: r.top };
             syncPicker();

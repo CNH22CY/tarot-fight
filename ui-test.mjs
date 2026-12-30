@@ -670,11 +670,41 @@ const pveRenderStates = [];
     ok(homePveHelp.includes('PvE 玩法说明') && homePveHelp.includes('港口'), '首页未进房间时打开 PvE 规则弹窗不报错');
     vm.runInContext('closeModal();', ctx);
 
-    // 首页 PvE 地图切换（港口 / 失时钟楼）
+    // 首页 PvE 地图切换（港口 / 失时钟楼）与新手教学入口
     vm.runInContext('S.homeMode = "pve"; S.pveMap = "clocktower"; renderHome();', ctx);
     const ctHome = readApp();
     ok(ctHome.includes('data-act="home-map"') && ctHome.includes('失时钟楼') && ctHome.includes('钟卫与调音师')
         && ctHome.includes('永停主宰·司时巨钟'), '首页 PvE 模式展示双地图选择器与失时钟楼阶段');
+    ok(ctHome.includes('data-act="tutorial-pvp"') && ctHome.includes('data-act="tutorial-pve"'),
+        '首页展示 PvP / PvE 互动教学入口');
+
+    // PvE 支援目标（单击玩家卡切换 + 右上角 ℹ 看详情 + 手牌区支援提示条）
+    const allySt = JSON.parse(JSON.stringify(s3));
+    allySt.phase = 'minor';
+    allySt.players[0].allySeat = 2;
+    pveRenderStates.push(allySt);
+    const allyHtml = renderState(allySt);
+    ok(allyHtml.includes('data-act="focus-ally"') && allyHtml.includes('✚ 支援')
+        && allyHtml.includes('data-act="inspect-player"') && allyHtml.includes('ally-bar other'),
+        'PvE 多人局玩家卡单击切换支援目标、右上角保留 ℹ 详情按钮并在手牌区显示支援提示条');
+
+    // 互动教学引导条与高亮渲染
+    const tutSt = JSON.parse(JSON.stringify(s3));
+    tutSt.phase = 'major';
+    tutSt.currentSeat = 1;
+    tutSt.players.forEach((p, i) => { p.isCurrent = i === 0; });
+    tutSt.major = { hidden: false, id: 7, name: '战车', slug: '07-the-chariot', upText: '晕眩', revText: '判定', side: null };
+    tutSt.tutorial = {
+        mode: 'pve', step: 1, total: 6, done: false,
+        title: '第 1 步：敌人意图 & 切换集火目标',
+        body: '测试引导内容',
+        action: '👉 点击目标',
+        highlight: 'side-up',
+    };
+    pveRenderStates.push(tutSt);
+    const tutHtml = renderState(tutSt);
+    ok(tutHtml.includes('tut-banner') && tutHtml.includes('data-act="tutorial-exit"') && tutHtml.includes('tut-hl'),
+        '互动教学局渲染顶部引导条、退出按钮与目标按钮高亮');
 
     // 失时钟楼多怪同场 & Boss 蓄力/破招意图渲染
     const multiSt = JSON.parse(JSON.stringify(s3));
@@ -730,7 +760,8 @@ const handled = new Set(['modal-close', 'create', 'join', 'spectate', 'copy-code
     'giveup-confirm', 'kick', 'kick-confirm', 'copy-tunnel', 'solo', 'add-bot', 'level', 'log-toggle', 'divine-card', 'divine-reset', 'divine-side',
     'pick-count', 'tile', 'holy', 'toggle-players', 'toggle-hand',
     'pve-create', 'pve-solo', 'awaken', 'target', 'target-cancel', 'suit', 'suit-cancel',
-    'sel-card', 'sel-dec', 'sel-all', 'sel-done', 'sel-undo', 'sel-cancel', 'focus-foe', 'focus-pvp',
+    'sel-card', 'sel-dec', 'sel-all', 'sel-done', 'sel-undo', 'sel-cancel', 'focus-foe', 'focus-pvp', 'focus-ally',
+    'tutorial-pvp', 'tutorial-pve', 'tutorial-exit',
     'home-mode', 'home-map', 'pve-info', 'menu', 'inspect-player', 'inspect-foe', 'reload']);
 const unknown = [...acts].filter((a) => !handled.has(a));
 ok(unknown.length === 0, '所有按钮都有处理函数', unknown.join(', '));

@@ -333,6 +333,15 @@ export const foeOf = (room, p) => {
     }
     return nextAlive(room, p);
 };
+/** PvE 支援目标（圣杯 / 权杖）：默认自己，切到队友则作用于该存活队友 */
+export const allyTargetOf = (room, p) => {
+    if (room.mode !== 'pve' || !p) return p;
+    if (p.allyTarget) {
+        const chosen = room.players.find((x) => x.openid === p.allyTarget && x.alive);
+        if (chosen) return chosen;
+    }
+    return p;
+};
 /** actor 的敌人集合（PvP：其他存活玩家；PvE 玩家：所有怪物；怪物：所有玩家） */
 function enemiesOf(room, actor) {
     if (isFoe(actor)) return alivePlayers(room);
@@ -393,6 +402,16 @@ function fall(room, p, log) {
         p.hp = 0;
         p.alive = false;
         log?.push(`💀 ${p.name} 倒下`);
+        // PvE Boss 倒下时，其召唤的助战单位随之崩解，避免 Boss 死后还要继续打残余召唤怪
+        if (room.mode === 'pve' && isFoe(p) && p.isBoss) {
+            for (const f of room.foes ?? []) {
+                if (f !== p && f.alive && f.summoned) {
+                    f.hp = 0;
+                    f.alive = false;
+                    log?.push(`⚙️ 随着主宰倒下，${f.name} 也随之崩解`);
+                }
+            }
+        }
     }
     return true;
 }
@@ -731,7 +750,7 @@ function useWand(room, target, log, actor = null) {
 }
 /** 直觉之系列按基础牌结算 */
 function playBase(room, p, base, log, opts = {}) {
-    const ally = opts.target && !isFoe(opts.target) && opts.target.alive ? opts.target : null;
+    const ally = (opts.target && !isFoe(opts.target) && opts.target.alive) ? opts.target : allyTargetOf(room, p);
     if (base === 'sword') {
         const v = num(p, 3 + (getStatus(p, 'swordUp')?.stacks ?? 0));
         room.turn.addDmg += v; log.push(`宝剑：本次攻击 +${v}`);
@@ -773,9 +792,9 @@ function playCard(room, p, id, log, opts = {}) {
             room.turn.addDmg += v; log.push(`宝剑：本次攻击 +${v}`);
             break;
         }
-        case 'cup': heal(room, (opts.target && !isFoe(opts.target) && opts.target.alive) ? opts.target : p, num(p, 2), log); break;
+        case 'cup': heal(room, (opts.target && !isFoe(opts.target) && opts.target.alive) ? opts.target : allyTargetOf(room, p), num(p, 2), log); break;
         case 'coin': useCoin(room, p, log); break;
-        case 'wand': useWand(room, (opts.target && !isFoe(opts.target) && opts.target.alive) ? opts.target : p, log, p); break;
+        case 'wand': useWand(room, (opts.target && !isFoe(opts.target) && opts.target.alive) ? opts.target : allyTargetOf(room, p), log, p); break;
         case 'pistol': {
             const n = room.mode === 'pve' ? 12 : 10;
             log.push(`手枪开火（${n} 点）`);
@@ -883,7 +902,8 @@ function checkEnd(room, log) {
         if (!room.pve?.active) return false;
         if (!hasFoes(room)) {
             runHooks('onBattleClear', { room, heal, addShield, log });
-            const last = room.pve.stageIndex >= (map?.stages.length ?? 1) - 1;
+            const last = room.pve.stageIndex >= (map?.stages.length ?? 1) - 1
+                || (room.foes ?? []).some((f) => f.isBoss);
             if (last) {
                 room.phase = 'ended';
                 room.pve = { ...room.pve, won: true, cleared: map.stages.length };
@@ -990,6 +1010,7 @@ function beginTurn(room, log) {
     room.turn = freshTurn();
     p.playedThisTurn = 0;
     p.atkBonusThisTurn = 0;
+    p.allyTarget = null;
     p.turnsPlayed = (p.turnsPlayed ?? 0) + 1;
     p.gamblerCurse = false;   // 赌徒反面的惩罚只持续到下次自己的回合
     p.justiceFirstUsed = false;   // 觉醒·正义：每回合第一张正义圣剑
@@ -1260,7 +1281,7 @@ function resolveOps(room, actor, ops, log, depth = 0) {
             default: return [foe ?? actor];
         }
     };
-    /** 增益/治疗类：没写 target 时默认作用于自己 */
+    /** 增益/治疗/状态类：没写 target 时默认作用于自己；enemy 仅作用于当前单体目标，all 作用于全体敌人 */
     const ownTargetsOf = (op) => {
         switch (op.target) {
             case 'enemy': return [foe ?? actor];
@@ -1275,9 +1296,6 @@ function resolveOps(room, actor, ops, log, depth = 0) {
             default: return [actor];
         }
     };
-    // 状态类：PvE 玩家打「敌人」时自动覆盖全部敌人（虚弱/脆弱/晕眩一次给所有怪）
-    const statusTargetsOf = (op) => (op.target === 'enemy' && room.mode === 'pve' && !isFoe(actor)
-        ? enemiesOf(room, actor) : ownTargetsOf(op));
     for (const op of ops ?? []) {
         switch (op.t) {
             case 'loseHp': {
@@ -1456,7 +1474,7 @@ function resolveOps(room, actor, ops, log, depth = 0) {
                 break;
             }
             case 'status': {
-                for (const t of statusTargetsOf(op)) {
+                for (const t of ownTargetsOf(op)) {
                     if (!t?.alive) continue;
                     // 怪物在自己回合内给自己/队友怪挂的限时状态跳过当回合末一次结算，保证覆盖完整一轮玩家行动
                     const fresh = isFoe(actor) && isFoe(t) && (op.turns ?? 0) > 0;
@@ -1617,7 +1635,8 @@ function resolveOps(room, actor, ops, log, depth = 0) {
                 const slots = Math.max(0, HAND_LIMIT - handTotal(actor));
                 const dmg = Math.floor(slots / (op.perSlots ?? 1)) * op.per;
                 log.push(`👑 ${actor.name} 有 ${slots} 个手牌空位，造成 ${dmg} 点奇迹伤害`);
-                if (dmg > 0) for (const t of enemiesOf(room, actor)) if (t.alive) dealDamage(room, actor, t, dmg, 'miracle', log);
+                const list = op.target === 'all' ? enemiesOf(room, actor) : [foe];
+                if (dmg > 0) for (const t of list) if (t?.alive) dealDamage(room, actor, t, dmg, 'miracle', log);
                 break;
             }
             case 'loversNext': {
@@ -1633,8 +1652,13 @@ function resolveOps(room, actor, ops, log, depth = 0) {
                 for (let i = 0; i < (op.times ?? 4); i++) {
                     if (Math.random() < 0.5) {
                         foeHits++;
-                        log.push(`🎲 第 ${i + 1} 次判定：敌方 → 对敌人造成 ${op.foeN} 点奇迹伤害`);
-                        for (const t of enemiesOf(room, actor)) if (t.alive) dealDamage(room, actor, t, op.foeN, 'miracle', log);
+                        const target = randomEnemy(room, actor);
+                        if (target?.alive) {
+                            log.push(`🎲 第 ${i + 1} 次判定：敌方 → 对 ${target.name} 造成 ${op.foeN} 点奇迹伤害`);
+                            dealDamage(room, actor, target, op.foeN, 'miracle', log);
+                        } else {
+                            log.push(`🎲 第 ${i + 1} 次判定：敌方（没有存活敌人）`);
+                        }
                     } else {
                         allyHits++;
                         log.push(`🎲 第 ${i + 1} 次判定：我方 → 对我方全体造成 ${op.allyN} 点奇迹伤害`);
@@ -1781,8 +1805,9 @@ function resolveOps(room, actor, ops, log, depth = 0) {
                 break;
             }
             case 'judgeDebuffs': {
-                for (const t of enemiesOf(room, actor)) {
-                    if (!t.alive) continue;
+                const list = op.target === 'all' ? enemiesOf(room, actor) : [foe];
+                for (const t of list) {
+                    if (!t?.alive) continue;
                     const n = (t.statuses ?? []).filter((s) => STATUS[s.key]?.kind === 'debuff').length;
                     let dmg = (op.base ?? 0) + n * op.per;
                     if (op.cap > 0) dmg = Math.min(op.cap, dmg);
@@ -1811,7 +1836,12 @@ function resolveOps(room, actor, ops, log, depth = 0) {
                 room.pick = {
                     kind: 'discard',
                     ownerKey: actor.openid,
-                    cfg: { atkPer: op.atkPer ?? 0, shieldPer: op.shieldPer ?? 0, emptySlotDmg: op.emptySlotDmg ?? 0 },
+                    cfg: {
+                        atkPer: op.atkPer ?? 0,
+                        shieldPer: op.shieldPer ?? 0,
+                        emptySlotDmg: op.emptySlotDmg ?? 0,
+                        target: op.target ?? 'all',
+                    },
                     sel: {},
                 };
                 room.phase = 'discard';
@@ -1883,7 +1913,7 @@ function newPlayer(openid, name) {
         hand: { ...START_HAND }, coinsTotal: 0, coinBonus: 0, coinStep: 0, coinIdleTurns: 0, coinPlayedThisTurn: false, statuses: [],
         skillCd: 0, usedOnce: false, devilDeals: 0, devilTurns: 0,
         playedThisTurn: 0, turnsPlayed: 0, peekId: null, passive: null,
-        atkBonusThisTurn: 0, alive: true, side: 'ally',
+        atkBonusThisTurn: 0, alive: true, side: 'ally', allyTarget: null,
         miracleVuln: 0, forceNextMajor: null,
         cupConvert: null, trade: null, divine: null, market: null,
         beast: null, mimicChar: null, mimicPassive: null, mimicCounter: 0,
@@ -2150,13 +2180,6 @@ async function handle(cmdCtx, config, logger) {
                 saveRooms(rooms);
                 return compose(log, room, me);
             }
-            // 圣杯 / 权杖（PvE）：可以先选一个队友再出
-            if (room.mode === 'pve' && ['cup', 'wand'].includes(id) && alivePlayers(room).length > 1) {
-                room.pick = { kind: 'target', ownerKey: me.openid, cardId: id, count };
-                room.phase = 'target';
-                saveRooms(rooms);
-                return compose(log, room, me);
-            }
             for (let i = 0; i < count; i++) {
                 if ((me.hand[id] ?? 0) <= 0) break;
                 if (playCard(room, me, id, log)) me.playedThisTurn += 1;
@@ -2262,6 +2285,19 @@ async function handle(cmdCtx, config, logger) {
             saveRooms(rooms);
             return compose(log, room, me);
         }
+        /* ---- PvE：切换圣杯 / 权杖支援目标（默认自己，新回合重置） ---- */
+        case 'ally': case 'support': case '支援': {
+            if (room.mode !== 'pve') return '只有 PvE 模式可以切换支援目标';
+            if (['waiting', 'char', 'ended'].includes(room.phase)) return '现在不能切换支援目标';
+            if (!me.alive) return '你已经倒下了';
+            const seat = Number.parseInt(args[1] ?? '', 10);
+            const target = room.players[seat - 1];
+            if (!target || !target.alive) return `用法：/tarot ally 1-${room.players.length}（选择存活队友或自己）`;
+            me.allyTarget = target === me ? null : target.openid;
+            saveRooms(rooms);
+            // 切换支援目标不写入战报，防止反复点击刷屏
+            return compose([], room, me);
+        }
         /* ---- 集火切换（PvE 切怪物 / PvP 3~4 人切对手） / 圣杯·权杖选队友 ---- */
         case 't': case 'target': case '目标': {
             // 不在选目标阶段：切换攻击目标
@@ -2272,7 +2308,8 @@ async function handle(cmdCtx, config, logger) {
                     if (!(n >= 1 && n <= alive.length)) return `用法：/tarot target 1-${Math.max(1, alive.length)}`;
                     room.pve.target = n - 1;
                     saveRooms(rooms);
-                    return compose([`🎯 集火目标：${alive[n - 1].name}`], room, me);
+                    // 切换集火目标不写入战报，防止反复点击刷屏
+                    return compose([], room, me);
                 }
                 if (!['major', 'minor', 'choice', 'discard', 'suit'].includes(room.phase)) {
                     return '现在不能切换攻击目标';
@@ -2285,7 +2322,8 @@ async function handle(cmdCtx, config, logger) {
                 }
                 me.pvpTarget = chosen.openid;
                 saveRooms(rooms);
-                return compose([`🎯 ${me.name} 切换攻击目标 → ${chosen.name}`], room, me);
+                // 切换攻击目标不写入战报，防止反复点击刷屏
+                return compose([], room, me);
             }
             if (room.pick.ownerKey !== senderId) return '这不是你的选择';
             const raw = (args[1] ?? '').toLowerCase();
@@ -2359,12 +2397,6 @@ async function handle(cmdCtx, config, logger) {
             room.phase = 'minor';
             if (!['sword', 'cup', 'coin', 'wand'].includes(suit)) {
                 log.push('取消了这次出牌');
-                saveRooms(rooms);
-                return compose(log, room, me);
-            }
-            if (room.mode === 'pve' && ['cup', 'wand'].includes(suit) && alivePlayers(room).length > 1) {
-                room.pick = { kind: 'target', ownerKey: me.openid, cardId, as: suit, count };
-                room.phase = 'target';
                 saveRooms(rooms);
                 return compose(log, room, me);
             }
@@ -2442,8 +2474,9 @@ async function handle(cmdCtx, config, logger) {
                     const slots = Math.max(0, HAND_LIMIT - handTotal(me));
                     if (slots > 0) {
                         log.push(`👑 ${me.name} 有 ${slots} 个手牌空位，造成 ${slots * cfg.emptySlotDmg} 点奇迹伤害`);
-                        for (const f of enemiesOf(room, me)) {
-                            if (f.alive) dealDamage(room, me, f, slots * cfg.emptySlotDmg, 'miracle', log);
+                        const list = cfg.target === 'enemy' ? [foeOf(room, me)] : enemiesOf(room, me);
+                        for (const f of list) {
+                            if (f?.alive) dealDamage(room, me, f, slots * cfg.emptySlotDmg, 'miracle', log);
                         }
                     }
                 }

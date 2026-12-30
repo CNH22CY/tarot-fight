@@ -191,6 +191,7 @@ export function createPveModule(deps) {
             p.coinPlayedThisTurn = false;
             p.atkBonusThisTurn = 0;
             p.playedThisTurn = 0;
+            p.allyTarget = null;
             p.doubleAttack = false;
             p.gamblerCurse = false;
             p.cupConvert = null;

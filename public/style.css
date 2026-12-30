@@ -2112,3 +2112,106 @@ body.log-open::before {
     .intent-row { font-size: .78rem; padding: 6px 9px; }
     .awaken-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------------- PvE 支援目标 & 新手互动教学 ---------------- */
+.ally-target-tag {
+    background: rgba(95, 211, 154, .18);
+    border-color: rgba(95, 211, 154, .55);
+    color: #b7f7d4;
+}
+.player.ally-focused {
+    outline: 1px solid rgba(95, 211, 154, .65);
+}
+.ally-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 5px 10px;
+    margin-bottom: 6px;
+    border-radius: 9px;
+    border: 1px solid rgba(95, 211, 154, .28);
+    background: rgba(95, 211, 154, .08);
+    font-size: .78rem;
+}
+.ally-bar.other {
+    border-color: rgba(95, 211, 154, .65);
+    background: rgba(95, 211, 154, .16);
+}
+.btn.xs {
+    padding: 3px 8px;
+    font-size: .72rem;
+    border-radius: 7px;
+}
+
+.tutorial-card {
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    border-color: rgba(227, 195, 122, .38);
+    background: linear-gradient(135deg, rgba(227, 195, 122, .08), rgba(15, 11, 26, .72));
+}
+.tut-home-text h2 { margin: 0 0 4px; font-size: 1rem; }
+.tut-home-text p { margin: 0; font-size: .84rem; color: var(--muted); }
+.tut-home-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.tut-pill {
+    border-color: rgba(227, 195, 122, .55);
+    color: var(--gold-2);
+    background: rgba(227, 195, 122, .12);
+}
+.tut-banner {
+    margin: 0 12px 6px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(227, 195, 122, .55);
+    background: linear-gradient(135deg, rgba(227, 195, 122, .14), rgba(18, 13, 30, .86));
+    box-shadow: 0 4px 18px rgba(0, 0, 0, .28);
+}
+.tut-banner.done {
+    border-color: rgba(95, 211, 154, .65);
+    background: linear-gradient(135deg, rgba(95, 211, 154, .16), rgba(18, 13, 30, .86));
+}
+.tut-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.tut-step {
+    font-size: .72rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(227, 195, 122, .22);
+    color: var(--gold-2);
+    border: 1px solid rgba(227, 195, 122, .45);
+}
+.tut-title { font-size: .92rem; color: #fff; }
+.tut-exit { margin-left: auto; }
+.tut-body {
+    margin: 6px 0 4px;
+    font-size: .82rem;
+    line-height: 1.45;
+    color: var(--text);
+}
+.tut-action {
+    font-size: .82rem;
+    font-weight: 600;
+    color: var(--gold-2);
+}
+
+.tut-hl {
+    position: relative;
+    outline: 2px solid var(--gold) !important;
+    box-shadow: 0 0 0 3px rgba(227, 195, 122, .4), 0 0 22px rgba(227, 195, 122, .42) !important;
+    animation: tutPulse 1.35s ease-in-out infinite;
+}
+@keyframes tutPulse {
+    50% {
+        box-shadow: 0 0 0 5px rgba(227, 195, 122, .72), 0 0 30px rgba(227, 195, 122, .62);
+    }
+}

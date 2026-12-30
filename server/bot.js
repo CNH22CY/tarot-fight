@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import { readRoom, buildState, runEngine, withRoomLock, cloneRoom, dropRoom } from './adapter.js';
 import { CARDS, STATUS, MAJOR_BY_ID, majorVariant } from './engine/tarot-data.js';
+import { tutorialBotAction } from './tutorial.js';
 
 export const BOT_PREFIX = 'bot-';
 export const BOT_NAME = '命运人偶';
@@ -43,7 +44,8 @@ export function scheduleBot(code) {
     const room = readRoom(code);
     if (!room || room.phase === 'ended') return;
     if (!room.players.some((p) => isBotToken(p.openid))) return;
-    const wait = DELAY > 0 ? DELAY + Math.random() * 350 : 0;
+    const baseWait = room.tutorial ? Math.min(DELAY, 420) : DELAY;
+    const wait = baseWait > 0 ? baseWait + Math.random() * (room.tutorial ? 120 : 350) : 0;
     const timer = setTimeout(() => {
         timers.delete(code);
         botTick(code).catch((err) => {
@@ -119,7 +121,9 @@ async function botTick(code) {
             return;
         }
 
-        const args = await decide(code, st, levelOf(room), bot.openid);
+        const args = room.tutorial
+            ? tutorialBotAction(room, st, bot.openid)
+            : await decide(code, st, levelOf(room), bot.openid);
         if (!args) { if (DEBUG) console.log('[bot] decide → null'); return; }
         if (DEBUG) console.log(`[bot] act ${args.join(' ')}`);
 
@@ -181,6 +185,9 @@ async function decide(code, st, level, token) {
         // 多怪战先切到最优集火目标（破盾蓄力 Boss / 辅助怪 / 裂隙发条 / 避开反震）
         const focusPos = preferredFoeTarget(st);
         if (focusPos != null) return ['target', String(focusPos)];
+        // PvE 手里有圣杯/权杖且队友明显比自己更残血时，先切支援目标
+        const allySeat = preferredAllyTarget(st, me);
+        if (allySeat != null) return ['ally', String(allySeat)];
         if (level === 'hard') return hardPick(code, st, me, token);
         const sk = botSkill(st, me);
         if (sk) return sk;
@@ -219,6 +226,25 @@ function preferredFoeTarget(st) {
     const curTarget = alive.find((f) => f.i === st.pve?.target) ?? alive[0];
     if (!curTarget || best.i === curTarget.i) return null;
     return alive.findIndex((f) => f.i === best.i) + 1;
+}
+
+/** PvE 支援目标选择：手里有圣杯/权杖且某队友明显比自己更残血时切过去 */
+function preferredAllyTarget(st, me) {
+    if (st.mode !== 'pve' || !me?.alive) return null;
+    const hasSupport = (me.hand?.cup ?? 0) > 0 || (me.hand?.wand ?? 0) > 0
+        || (me.hand?.iCup ?? 0) > 0 || (me.hand?.iWand ?? 0) > 0;
+    if (!hasSupport) return null;
+    const allies = (st.players ?? []).filter((p) => p.alive);
+    if (allies.length <= 1) return null;
+    const myRatio = me.hp / Math.max(1, me.maxHp);
+    const injured = allies
+        .filter((p) => p.seat !== me.seat)
+        .sort((a, b) => (a.hp / Math.max(1, a.maxHp)) - (b.hp / Math.max(1, b.maxHp)))[0];
+    const wantSeat = (injured && (injured.hp / Math.max(1, injured.maxHp)) < 0.55 && myRatio > 0.65)
+        ? injured.seat
+        : me.seat;
+    const curSeat = me.allySeat ?? me.seat;
+    return wantSeat !== curSeat ? wantSeat : null;
 }
 
 /** 圣杯 / 权杖给谁：优先给血量比例最低的队友（救急）；太阳净化挑状态最多的 */
@@ -539,9 +565,15 @@ function evalOp(op, st, me, foe) {
             const turns = op.turns ?? 0;
             const base = stacks * 2 + turns * 0.9;
             if (!meta) return base;
-            const toEnemy = op.target === 'enemy';
-            if (meta.kind === 'buff') return toEnemy ? base * 0.5 : base;
-            return toEnemy ? base * 1.1 : -base;
+            const toEnemy = op.target === 'enemy' || op.target === 'all';
+            const foeMul = (op.target === 'all' && st?.mode === 'pve')
+                ? Math.max(1, (st.foes ?? []).filter((f) => f.alive).length)
+                : 1;
+            const allyMul = (op.target === 'allies' && st?.mode === 'pve')
+                ? Math.max(1, (st.players ?? []).filter((p) => p.alive).length * 0.7)
+                : 1;
+            if (meta.kind === 'buff') return toEnemy ? -base * foeMul : base * allyMul;
+            return toEnemy ? base * 1.1 * foeMul : -base * allyMul;
         }
         case 'playBonus': return (op.n ?? 1) * 2.6;
         case 'extraPlay': return 2.6;
@@ -596,7 +628,9 @@ function evalOp(op, st, me, foe) {
             return sum;
         }
         case 'judgeDebuffs': {
-            const foes = (st?.foes ?? []).filter((f) => f.alive);
+            const foes = op.target === 'all'
+                ? (st?.foes ?? []).filter((f) => f.alive)
+                : (foe?.alive ? [foe] : []);
             let sum = 0;
             for (const f of foes) {
                 const debuffs = (f.statuses ?? []).filter((s) => s.kind === 'debuff').length;

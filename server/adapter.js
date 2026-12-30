@@ -40,7 +40,8 @@ process.env.TAROT_HOME = DATA_DIR;
 // 让 QQ 版的三步图床上传走假实现（我们不需要，也没有凭据）
 process.env.TAROT_FAKE_MEDIA = '1';
 
-const { tarotCommand, kickPlayer, pveRanking, foeIntent, playLimit, foeOf } = await import('./engine/tarot.js');
+const { tarotCommand, kickPlayer, pveRanking, foeIntent, playLimit, foeOf, allyTargetOf } = await import('./engine/tarot.js');
+import { buildTutorialView } from './tutorial.js';
 
 export { kickPlayer, pveRanking };
 
@@ -318,6 +319,8 @@ function publicPlayer(p, i, room, viewerToken) {
     const targetSeat = pvpTarget && pvpTarget !== p && pvpTarget.alive
         ? room.players.indexOf(pvpTarget) + 1
         : null;
+    const allyTgt = room.mode === 'pve' && p.alive ? allyTargetOf(room, p) : null;
+    const allySeat = allyTgt && allyTgt.alive ? room.players.indexOf(allyTgt) + 1 : null;
     return {
         seat: i + 1,
         name: p.name,
@@ -332,6 +335,7 @@ function publicPlayer(p, i, room, viewerToken) {
         shield: p.shield ?? 0,
         alive: !!p.alive,
         targetSeat,
+        allySeat,
         // 原版在群里就把每个人的手牌列出来了，网页版保持同样的信息量
         hand: { ...p.hand },
         handTotal: Object.values(p.hand).reduce((a, b) => a + b, 0),
@@ -609,6 +613,7 @@ function serialize(code, room, viewerToken) {
             stages: map.stages.map((s) => ({ id: s.id, name: s.name, kind: s.kind, boss: !!s.boss })),
         } : null,
         pve,
+        tutorial: buildTutorialView(room, viewerToken),
         awaken,
         pick,
         major,

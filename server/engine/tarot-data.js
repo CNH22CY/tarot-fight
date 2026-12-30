@@ -352,7 +352,7 @@ export const MAJOR_BY_ID = new Map(MAJORS.map((c) => [c.id, c]));
 /**
  * PvE 专用的大牌改动。只写要改的那一位，其余沿用原版。
  * 目标语义（PvE）：
- *   enemy  单体：伤害/治疗看当前集火目标；状态/拆牌按「所有敌人」结算
+ *   enemy  单体：当前集火目标（伤害 / 状态 / 去盾 / 拆牌统一遵循单体语义）
  *   all    所有敌人
  *   allies 所有队友（含自己）
  */
@@ -376,7 +376,7 @@ export const PVE_MAJOR = {
     7: {
         upText: '使敌人晕眩一回合（晕眩：该敌人跳过自己的下一个回合）',
         up: [{ t: 'status', s: 'stun', target: 'enemy', turns: 1 }],
-        revText: '进行 4 次随机判定：判定为敌方 → 对敌人造成 8 点奇迹伤害；判定为我方 → 对我方全体造成 2 点奇迹伤害',
+        revText: '进行 4 次随机判定：判定为敌方 → 对随机一名敌人造成 8 点奇迹伤害；判定为我方 → 对我方全体造成 2 点奇迹伤害',
         rev: [{ t: 'gambleSides', times: 4, foeN: 8, allyN: 2 }],
     },
     16: {
@@ -400,7 +400,7 @@ export const PVE_MAJOR = {
         rev: [{ t: 'choosePurge', kind: 'buff', side: 'enemy', dmg: 3 }],
     },
     20: {
-        upText: '抽 1 张小牌；敌人每有 1 个负面状态，造成 6 点奇迹伤害',
+        upText: '抽 1 张小牌；目标敌人每有 1 个负面状态，造成 6 点奇迹伤害',
         up: [{ t: 'draw', n: 1 }, { t: 'judgeDebuffs', per: 6 }],
     },
 };
@@ -449,8 +449,8 @@ export const MAJOR_AWAKEN = {
             { t: 'gain', card: 'coin', n: 3, target: 'allies' },
             { t: 'status', s: 'coinUp', target: 'allies', stacks: 2 },
         ],
-        revText: '选择任意张手牌丢弃，每丢弃 1 张获得 2 点格挡；随后自身每有 1 个手牌空位，对敌人造成 2 点奇迹伤害',
-        rev: [{ t: 'discardChoose', shieldPer: 2, emptySlotDmg: 2 }],
+        revText: '选择任意张手牌丢弃，每丢弃 1 张获得 2 点格挡；随后自身每有 1 个手牌空位，对所有敌人造成 2 点奇迹伤害',
+        rev: [{ t: 'discardChoose', shieldPer: 2, emptySlotDmg: 2, target: 'all' }],
     },
     4: {
         upText: '所有玩家获得 3 张宝剑；所有玩家本场战斗宝剑数值 +1，本回合出牌数 +1',
@@ -535,7 +535,7 @@ export const MAJOR_AWAKEN = {
         upText: '抽 2 张小牌；对所有敌人造成 4 + 其负面状态数 × 6 点奇迹伤害（基础上限 34 点）',
         up: [
             { t: 'draw', n: 2 },
-            { t: 'judgeDebuffs', base: 4, per: 6, cap: 34 },
+            { t: 'judgeDebuffs', base: 4, per: 6, cap: 34, target: 'all' },
         ],
         revText: '对所有敌人造成自身已损生命 30%（最低 6、上限 30）的奇迹伤害；消耗自身全部星币，每张使全队获得 3 点格挡',
         rev: [
